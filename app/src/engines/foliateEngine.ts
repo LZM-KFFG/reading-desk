@@ -218,6 +218,19 @@ export class FoliateEngine implements Engine {
     // 内容文档：键翻页 + 选中捕获 + 滚轮翻页（iframe 内事件不会冒泡到外层，必须挂到内容 doc 上）
     view.addEventListener('load', ({ detail }: any) => {
       const { doc } = detail
+      // 竖排原版（Kobo / 電書協 的 .vrtl）在手机窄屏上会渲成一窄列、右侧大片留白，
+      // 看起来就是「排版坏了」。这里转横排：class 换成 hltr 让書式走横排分支，
+      // 再用 !important 盖掉 writing-mode。
+      const htmlEl = doc.documentElement as HTMLElement | null
+      const vrtl = !!htmlEl && /\bvrtl\b/.test(htmlEl.className || '')
+      if (vrtl) {
+        htmlEl!.classList.remove('vrtl')
+        htmlEl!.classList.add('hltr')
+        const st = doc.createElement('style')
+        // 書式把 vertical-rl 直接写在 .main 上，只改 html/body 没用，得让所有后代都吃横排
+        st.textContent = 'html,body,body *{writing-mode:horizontal-tb!important;-webkit-writing-mode:horizontal-tb!important;-epub-writing-mode:horizontal-tb!important;text-orientation:mixed!important}'
+        doc.head?.appendChild(st)
+      }
       doc.addEventListener('keydown', this.keyHandler)
       doc.addEventListener('pointerup', () => setTimeout(() => this.captureSelection(), 0))
       doc.addEventListener('wheel', this.onDocWheel, { passive: true })

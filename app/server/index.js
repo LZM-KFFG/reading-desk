@@ -746,8 +746,10 @@ async function loadEpub(book) {
     }
   }
 
+  let verticalBook = false
   const chapters = spine.map((href, i) => {
     const html = read(href)
+    if (/<html[^>]*class=["'][^"']*\bvrtl\b/i.test(html)) verticalBook = true
     const title = titles.get(href)
       || (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '').replace(/\s+/g, ' ').trim()
       || (/<h[12][^>]*>([\s\S]*?)<\/h[12]>/i.exec(html)?.[1] || '').replace(/<[^>]+>/g, '').trim()
@@ -755,7 +757,7 @@ async function loadEpub(book) {
     return { i, href, title, size: zipEntry(zip, href)?.length ?? 0 }
   })
 
-  const data = { mtimeMs: st.mtimeMs, zip, opfDir, chapters }
+  const data = { mtimeMs: st.mtimeMs, zip, opfDir, chapters, vertical: verticalBook }
   epubCache.delete(book.id)
   epubCache.set(book.id, data)
   while (epubCache.size > EPUB_CACHE_MAX) epubCache.delete(epubCache.keys().next().value)
@@ -771,19 +773,32 @@ function chapterHtml(bookId, data, href) {
   const dir = href.includes('/') ? href.slice(0, href.lastIndexOf('/') + 1) : ''
   const assetUrl = p => `/api/books/${bookId}/epub-asset?p=${encodeURIComponent(p)}`
 
+  // 样式表要连 @import 一起内联：電書協/Kobo 的书都是 book-style.css 里 @import 五六个文件，
+  // 只内联第一层的话排版规则基本没生效（标题字号、行高、竖排全部丢失）
+  const inlineCss = (cssPath, depth = 0, seen = new Set()) => {
+    if (depth > 5 || seen.has(cssPath)) return ''
+    const entry = zipEntry(data.zip, cssPath)
+    if (!entry) return ''
+    seen.add(cssPath)
+    const cssDir = cssPath.includes('/') ? cssPath.slice(0, cssPath.lastIndexOf('/') + 1) : ''
+    let css = dec.decode(entry)
+    // @import 提到最前面也不影响层叠顺序（@import 本来就只能在开头）
+    css = css.replace(/@import\s+(?:url\()?\s*["']([^"')]+)["']\s*\)?\s*;/gi, (_m, u) => {
+      if (/^(https?:|\/\/)/i.test(u)) return ''
+      return inlineCss(resolveZipPath(cssDir, u), depth + 1, seen)
+    })
+    return css.replace(/url\((["']?)([^)"']+)\1\)/gi, (m, _q, u) => {
+      if (/^(data:|https?:|\/\/|#)/i.test(u)) return m
+      return `url("${assetUrl(resolveZipPath(cssDir, u))}")`
+    })
+  }
+
   html = html.replace(/<link\b[^>]*>/gi, tag => {
     if (!/stylesheet/i.test(tag)) return ''
     const h = attr(tag, 'href')
     if (!h) return ''
-    const cssPath = resolveZipPath(dir, h)
-    const cssEntry = zipEntry(data.zip, cssPath)
-    if (!cssEntry) return ''
-    const cssDir = cssPath.includes('/') ? cssPath.slice(0, cssPath.lastIndexOf('/') + 1) : ''
-    const css = dec.decode(cssEntry).replace(/url\((["']?)([^)"']+)\1\)/gi, (m, _q, u) => {
-      if (/^(data:|https?:|\/\/|#)/i.test(u)) return m
-      return `url("${assetUrl(resolveZipPath(cssDir, u))}")`
-    })
-    return `<style>${css}</style>`
+    const css = inlineCss(resolveZipPath(dir, h))
+    return css ? `<style>${css}</style>` : ''
   })
 
   html = html.replace(/\b(src|href|xlink:href|poster)=(["'])([^"']+)\2/gi, (m, name, q, val) => {
@@ -810,7 +825,11 @@ app.get('/api/books/:id/chapters', async (req, reply) => {
   if (book.format !== 'epub') return reply.code(409).send({ error: '只有 EPUB 支持分章' })
   try {
     const data = await loadEpub(book)
-    return { total: data.chapters.length, chapters: data.chapters.map(({ i, title, size }) => ({ i, title, size })) }
+    return {
+      total: data.chapters.length,
+      vertical: Boolean(data.vertical),
+      chapters: data.chapters.map(({ i, title, size }) => ({ i, title, size })),
+    }
   } catch (e) {
     return reply.code(500).send({ error: String(e?.message || e) })
   }
@@ -825,7 +844,11 @@ app.get('/api/books/:id/chapter/:i', async (req, reply) => {
     const i = Number(req.params.i) | 0
     const ch = data.chapters[i]
     if (!ch) return reply.code(404).send({ error: '章节不存在' })
-    return { i, title: ch.title, total: data.chapters.length, html: chapterHtml(book.id, data, ch.href) }
+    return {
+      i, title: ch.title, total: data.chapters.length,
+      vertical: Boolean(data.vertical),
+      html: chapterHtml(book.id, data, ch.href),
+    }
   } catch (e) {
     return reply.code(500).send({ error: String(e?.message || e) })
   }

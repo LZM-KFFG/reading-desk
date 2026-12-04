@@ -28,6 +28,10 @@ interface ChapterMeta { i: number; title: string; size: number }
 const chapterKey = (bookId: string) => `rd-chapter:${bookId}`
 
 export default function ChapterReader({ bookId, settings, onReady, onProgress, onError, onTap, onExit }: Props) {
+  // 竖排（vertical-rl）的书转成横排显示：手机屏宽下竖排会把一页挤成一条
+  const [vertical, setVertical] = useState(false)
+  const verticalRef = useRef(vertical)
+  verticalRef.current = vertical
   const frameRef = useRef<HTMLIFrameElement>(null)
   const swipeOffRef = useRef<(() => void) | null>(null)
   const onTapRef = useRef(onTap)
@@ -87,7 +91,8 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
         if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`)
         if (!alive) return
         rawRef.current = j.html || ''
-        setDoc(buildDoc(rawRef.current, settings, footHtml(j.total, idx, Boolean(onExitRef.current))))
+        if (typeof j.vertical === 'boolean') setVertical(j.vertical)
+        setDoc(buildDoc(rawRef.current, settings, footHtml(j.total, idx, Boolean(onExitRef.current)), Boolean(j.vertical)))
         setTitle(j.title || '')
         totalRef.current = j.total ?? totalRef.current
         setErr('')
@@ -116,7 +121,7 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
     const ratio = scrollRatio(frame)
     pendingRatio.current = ratio
     // 用抓下来的原始章节 HTML 重建：不能从当前文档里抠 body —— 分页包装层会被一起抠出来
-    setDoc(buildDoc(rawRef.current, settings, footHtml(totalRef.current, idxRef.current, Boolean(onExitRef.current))))
+    setDoc(buildDoc(rawRef.current, settings, footHtml(totalRef.current, idxRef.current, Boolean(onExitRef.current)), verticalRef.current))
   }, [settingsKey, settings])
 
   const report = useCallback(() => {
@@ -217,7 +222,7 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
       {busy && <div className="chapter-tip">正在取第 {idx + 1} 章…</div>}
       <div className="chapter-nav">
         <button className="chapter-btn" disabled={idx <= 0} onClick={() => go(-1)}>‹ 上一章</button>
-        <span className="chapter-pos">{idx + 1} / {totalRef.current || list.length || '?'}{title ? ` · ${title.slice(0, 10)}` : ''}</span>
+        <span className="chapter-pos">{idx + 1} / {totalRef.current || list.length || '?'}{title ? ` · ${title.slice(0, 10)}` : ''}{vertical ? ' · 竖排转横排' : ''}</span>
         <button className="chapter-btn" disabled={idx >= (totalRef.current || 1) - 1} onClick={() => go(1)}>下一章 ›</button>
       </div>
     </div>
@@ -297,11 +302,16 @@ function restoreRatio(frame: HTMLIFrameElement | null, ratio: number) {
   if (max > 0) el.scrollTop = max * r
 }
 
-function buildDoc(body: string, s: ReadingSettings, foot = ''): string {
+function buildDoc(body: string, s: ReadingSettings, foot = '', vertical = false): string {
   const { bg, fg } = colorOf(s)
   const paginated = s.flow === 'paginated'
   // 分页：正文塞进 #rd-flow，用 CSS 多栏 + 横向滚动做「一屏一页」；
   // 滚动：原来的纵向连续滚动。
+  // 竖排原版：保留書式（用 hltr 让電書協模板走横排分支），再强制 horizontal-tb
+  const verticalCss = vertical
+    ? `html, body, body * { writing-mode: horizontal-tb !important; -webkit-writing-mode: horizontal-tb !important;
+    -epub-writing-mode: horizontal-tb !important; text-orientation: mixed !important; }`
+    : ''
   const layoutCss = paginated
     ? `html, body { height: 100%; overflow: hidden; }
   body { padding: 0; }
@@ -317,7 +327,7 @@ function buildDoc(body: string, s: ReadingSettings, foot = ''): string {
   /* 多栏容器上的 padding 只作用于整块，所以左右留白放在每列的子元素上 */
   #rd-flow-inner > * { margin-left: 20px; margin-right: 20px; }`
     : `body { padding: 20px 20px 72px; }`
-  return `<!DOCTYPE html><html><head><meta charset="utf-8">
+  return `<!DOCTYPE html><html${vertical ? ' class="hltr" lang="zh"' : ''}><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
   html { -webkit-text-size-adjust: 100%; }
@@ -331,6 +341,7 @@ function buildDoc(body: string, s: ReadingSettings, foot = ''): string {
     overflow-wrap: break-word;
     -webkit-overflow-scrolling: touch;
   }
+  ${verticalCss}
   ${layoutCss}
   p { margin: ${s.paraGap}em 0; text-align: justify; ${s.indent ? 'text-indent: 2em;' : ''} }
   img, svg, video { max-width: 100%; height: auto; }
