@@ -1,0 +1,33 @@
+# 书源与个人内容不入公开仓库
+书/
+笔记/
+Calibre 书库/
+README.local.md
+migrate.log
+
+# 书源文件类型（防止个别书散落在别处被提交）
+*.epub
+*.pdf
+*.mobi
+*.azw3
+*.azw
+*.fb2
+*.fbz
+
+# 阅读台运行时产物
+app/node_modules/
+app/dist/
+app/data/
+# 打包的 poppler 二进制（Windows 用，49MB）
+app/tools/
+
+# 移动端适配验证产物（截图 + CDP 脚本，本地用）
+.shots/
+.workbuddy/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*

@@ -1,0 +1,511 @@
+// foliate-js 引擎：EPUB / MOBI / AZW3 / FB2
+// 锚点策略：自有"节点路径"编码（section index + DOM childIndex 路径 + 字符偏移），
+// 保证任意格式精确往返；CFI 字符串仅作存储兼容与降级跳转。
+// （foliate-js 对无 book.resolveCFI 的格式（MOBI/FB2）反解 CFI 会把 spine 路径
+//   混入章节文档导致空 Range，故不依赖其 CFI 反解。）
+import 'foliate-js/view.js'
+import { Overlayer } from 'foliate-js/overlayer.js'
+import type { Annotation, TocNode, Anchor } from '../types'
+import type { Engine, EngineOpenOpts, RelocateInfo, SelectionInfo } from './types'
+import { THEMES, colorOf, filterOf, fontStack, type ReadingSettings } from '../settings'
+import { attachSwipe } from '../swipe'
+
+interface PathAnchor {
+  index: number
+  s: number[]
+  so: number
+  e: number[]
+  eo: number
+}
+
+const childIndex = (node: ChildNode): number => {
+  let i = 0
+  let prev = node.previousSibling
+  while (prev) { i++; prev = prev.previousSibling }
+  return i
+}
+
+const pathOf = (doc: Document, node: Node): number[] => {
+  const path: number[] = []
+  let cur: Node | null = node
+  while (cur && cur !== doc.documentElement) {
+    path.unshift(childIndex(cur as ChildNode))
+    cur = cur.parentNode
+  }
+  return path
+}
+
+const nodeAtPath = (doc: Document, path: number[]): Node | null => {
+  let node: Node = doc.documentElement
+  for (const i of path) {
+    node = node.childNodes[i]
+    if (!node) return null
+  }
+  return node
+}
+
+const encodeRange = (doc: Document, index: number, range: Range): PathAnchor => ({
+  index,
+  s: pathOf(doc, range.startContainer),
+  so: range.startOffset,
+  e: pathOf(doc, range.endContainer),
+  eo: range.endOffset,
+})
+
+const decodeRange = (doc: Document, a: PathAnchor): Range | null => {
+  const sn = nodeAtPath(doc, a.s)
+  const en = nodeAtPath(doc, a.e)
+  if (!sn || !en) return null
+  try {
+    const range = doc.createRange()
+    range.setStart(sn, a.so)
+    range.setEnd(en, a.eo)
+    return range
+  } catch { return null }
+}
+
+const anchorOf = (a: Annotation): PathAnchor & { value?: string } =>
+  (typeof a.anchor_value === 'object' && a.anchor_value !== null ? a.anchor_value : {}) as PathAnchor & { value?: string }
+
+const withTimeout = <T,>(p: Promise<T>, ms: number, what: string): Promise<T> =>
+  Promise.race([
+    p,
+    new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`${what} 超时 (${ms}ms)`)), ms)),
+  ])
+
+const fmtSize = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
+
+/**
+ * 流式取书 + 上报进度。
+ * foliate 的 view.open(url) 内部是 fetch → blob → File，整份下完才开始解析，全程无进度；
+ * 手机上看就是「正在打开…」干等。这里自己读流，把已下载字节数抛给界面，
+ * 再把拼好的 File 交给 foliate（它接受 File/Blob，解析逻辑完全不变）。
+ */
+async function downloadBook(url: string, onStage?: (s: string) => void): Promise<File> {
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const name = decodeURIComponent((res.url || url).split('/').pop()?.split('?')[0] || 'book')
+  const total = Number(res.headers.get('content-length')) || 0
+  if (!res.body) return new File([await res.blob()], name)
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let loaded = 0
+  let reported = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (value) { chunks.push(value); loaded += value.length }
+    // 每 128KB 刷一次，别让 setState 把主线程刷爆
+    if (loaded - reported >= 131072) {
+      reported = loaded
+      onStage?.(total ? `下载书籍 ${fmtSize(loaded)} / ${fmtSize(total)}` : `下载书籍 ${fmtSize(loaded)}`)
+    }
+  }
+  onStage?.(`下载完成 ${fmtSize(loaded)}，正在解析…`)
+  return new File(chunks as BlobPart[], name, { type: res.headers.get('content-type') || '' })
+}
+
+/** 把「像卡死」的底层错误翻成人话 */
+function friendlyOpenError(e: unknown): Error {
+  const m = String((e as any)?.message ?? e)
+  if (/withResolvers|is not a function|not a constructor|structuredClone|ResizeObserver|undefined is not/i.test(m))
+    return new Error(`这台手机的浏览器内核版本太旧，跑不动书籍解析引擎（${m}）。请升级系统自带浏览器；在微信里打开的话，点右上角「…」→「在浏览器打开」再试。`)
+  if (/超时/.test(m)) return new Error(`书籍载入${m}：这台设备的排版引擎没能在限时内排好首屏，多半是内核太旧或性能不够，可以直接用文字模式读（内容完全一样）。`)
+  if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return new Error('取书失败：手机和服务器的连接断了（服务器重启、Wi-Fi 切换或防火墙拦截）。请稍后重试。')
+  return new Error(`书籍打开失败：${m}`)
+}
+
+export class FoliateEngine implements Engine {
+  toc: TocNode[] = []
+  private view: any = null
+  private container: HTMLElement | null = null
+  private annotations: Annotation[] = []
+  private byId = new Map<string, Annotation>()
+  private annIndex = new Map<string, number>()
+  private relocCbs: ((r: RelocateInfo) => void)[] = []
+  private selCbs: ((s: SelectionInfo | null) => void)[] = []
+  private annCbs: ((a: Annotation, rect: DOMRect) => void)[] = []
+  private tapCbs: (() => void)[] = []
+  private onDocClick = (e: MouseEvent) => {
+    const doc = (e.currentTarget as Document)
+    const sel = doc.getSelection?.()
+    if (sel && !sel.isCollapsed && sel.rangeCount) return   // 刚划完词，别当作轻点
+    const t = e.target as HTMLElement | null
+    if (t?.closest?.('a[href], area[href]')) return          // 链接自己会跳
+    for (const cb of this.tapCbs) cb()
+  }
+  private keyHandler = (e: KeyboardEvent) => {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); this.prev() }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); this.next() }
+  }
+
+  private settings: ReadingSettings | null = null
+  private swipeOffs: (() => void)[] = []
+  private turnQueue: (1 | -1)[] = []
+  private draining = false
+  private lastWheel = 0
+  private onDocWheel = (e: WheelEvent) => {
+    // 内容 iframe 会吞掉滚轮事件，必须挂在内容文档上才能翻页
+    if (this.settings?.flow === 'scrolled') return // 滚动模式：滚轮交给原生滚动
+    const now = Date.now()
+    if (now - this.lastWheel < 350) return
+    if (Math.abs(e.deltaY) < 20 && Math.abs(e.deltaX) < 20) return
+    this.lastWheel = now
+    if (e.deltaY > 0 || e.deltaX > 0) this.next()
+    else this.prev()
+  }
+
+  onRelocate(cb: (r: RelocateInfo) => void) { this.relocCbs.push(cb) }
+  onSelect(cb: (s: SelectionInfo | null) => void) { this.selCbs.push(cb) }
+
+  /** 通知外层选区已取消（点击正文空白 / iframe 内滚动） */
+  private emitSelCleared() {
+    for (const cb of this.selCbs) cb(null)
+  }
+  onAnnotationClick(cb: (a: Annotation, rect: DOMRect) => void) { this.annCbs.push(cb) }
+  onTap(cb: () => void) { this.tapCbs.push(cb) }
+  onError(_cb: (msg: string) => void) { /* foliate 错误经 Reader 的 open try/catch 捕获 */ }
+
+  async open({ container, url, startPosition, annotations, onStage }: EngineOpenOpts) {
+    this.container = container
+    const view = this.view = document.createElement('foliate-view') as any
+    view.style.cssText = 'width:100%;height:100%;display:block'
+    container.append(view)
+
+    for (const a of annotations) {
+      this.byId.set(a.id, a)
+      const idx = anchorOf(a).index
+      if (idx !== undefined) this.annIndex.set(a.id, idx)
+    }
+    this.annotations = annotations
+
+    view.addEventListener('relocate', ({ detail }: any) => {
+      const chapter = (detail.tocItem?.label ?? '').trim()
+      const percent = Math.round((detail.fraction ?? 0) * 1000) / 10
+      // 附带路径锚点，书签可精确恢复；失败则退化为 CFI（章节级）
+      // 注意：detail.section 是 {current,total} 进度对象，spine 索引要从 getContents() 取
+      const contents: any[] = view.renderer.getContents?.() ?? []
+      const idx = contents[0]?.index ?? detail.index
+      const value: any = { value: detail.cfi }
+      try {
+        const sec = contents.find((x: any) => x.index === idx)
+        if (sec?.doc && detail.range) Object.assign(value, encodeRange(sec.doc, idx, detail.range))
+      } catch { /* ignore */ }
+      for (const cb of this.relocCbs)
+        cb({ anchor: { type: 'cfi', value }, percent, chapter })
+    })
+
+    // 章节加载时重绘属于该章节的高亮
+    view.addEventListener('create-overlay', ({ detail }: any) => {
+      const { index } = detail
+      for (const a of this.annotations) {
+        if (a.kind === 'bookmark') continue
+        if (this.annIndex.get(a.id) === index) this.drawOn(a)
+      }
+    })
+
+    view.addEventListener('draw-annotation', ({ detail }: any) => {
+      const { draw, annotation } = detail
+      draw(Overlayer.highlight, { color: annotation.color || 'rgba(255, 213, 0, 0.4)' })
+    })
+
+    // 点击已有高亮 → 回调（用于弹出笔记/删除）；key 即标注 id
+    view.addEventListener('show-annotation', ({ detail }: any) => {
+      const a = this.byId.get(detail.value)
+      if (a && detail.range) this.annCbs.forEach(cb => cb(a, detail.range.getBoundingClientRect()))
+    })
+
+    // 内容文档：键翻页 + 选中捕获 + 滚轮翻页（iframe 内事件不会冒泡到外层，必须挂到内容 doc 上）
+    view.addEventListener('load', ({ detail }: any) => {
+      const { doc } = detail
+      doc.addEventListener('keydown', this.keyHandler)
+      doc.addEventListener('pointerup', () => setTimeout(() => this.captureSelection(), 0))
+      doc.addEventListener('wheel', this.onDocWheel, { passive: true })
+      doc.addEventListener('click', this.onDocClick, true)   // capture：先于 paginator 自己的点击处理
+      // iframe 内事件不会冒泡到外层：点击空白使选区塌陷、或滚动正文时，主动通知外层关掉划词弹层
+      doc.addEventListener('pointerdown', () => setTimeout(() => {
+        const s = doc.getSelection?.()
+        if (!s || s.isCollapsed || !s.rangeCount) this.emitSelCleared()
+      }, 0))
+      doc.addEventListener('scroll', () => this.emitSelCleared(), { passive: true, capture: true })
+      // 触摸横滑翻页：iframe 内的指针事件不会冒泡到外层，必须在内容文档上接管
+      this.swipeOffs.push(attachSwipe(doc, {
+        onNext: () => this.turn(1),
+        onPrev: () => this.turn(-1),
+      }))
+    })
+
+    onStage?.('下载书籍…')
+    // 手机浏览器会复用长连接：服务端刚好在此时回收了那条 socket，首个请求就会
+    // 直接 Failed to fetch。这种失败重试一次就好，不必让用户看到错误页。
+    const isNetErr = (e: unknown) => /Failed to fetch|NetworkError|Load failed|connection was lost|ERR_/i.test(String((e as any)?.message ?? e))
+    for (let attempt = 0; ; attempt++) {
+      try {
+        // 自己下载并上报进度，而不是直接把 URL 丢给 foliate：
+        // foliate 内部是 fetch → blob → File，整份取完才开始解析，中途没有任何进度，
+        // 8MB 的书在手机上看起来就跟卡死一样。这里换成流式读取，界面能显示「2.1 / 8.3 MB」。
+        const file = await withTimeout(downloadBook(url, onStage), 120000, '书籍下载')
+        onStage?.('解析书籍…')
+        await withTimeout(view.open(file), 60000, '书籍解析')
+        break
+      } catch (e) {
+        if (attempt === 0 && isNetErr(e)) {
+          onStage?.('连接重试…')
+          await new Promise(r => setTimeout(r, 400))
+          continue
+        }
+        throw friendlyOpenError(e)
+      }
+    }
+
+    // 目录拍平
+    const acc: TocNode[] = []
+    const walk = (items: any[], depth: number) => {
+      for (const it of items ?? []) {
+        acc.push({ label: String(it.label ?? '').trim(), href: it.href, depth })
+        if (it.subitems?.length) walk(it.subitems, depth + 1)
+      }
+    }
+    walk(view.book.toc ?? [], 0)
+    this.toc = acc
+
+    // 恢复位置：优先用自有路径锚点精确恢复；文字模式留下的百分比锚点按比例跳；否则从开头
+    onStage?.('恢复阅读位置…')
+    const sp = startPosition?.type === 'cfi' ? (startPosition.value as any) : null
+    const pct = startPosition?.type === 'text' ? Number((startPosition.value as any)?.percent) : NaN
+    try {
+      if (sp && typeof sp.index === 'number' && Array.isArray(sp.s)) {
+        await withTimeout(view.init({}), 20000, '分页初始化')
+        await withTimeout(view.renderer.goTo({
+          index: sp.index,
+          anchor: (doc: Document) => decodeRange(doc, sp) ?? doc.createRange(),
+        }), 30000, '跳转阅读位置')
+      } else if (Number.isFinite(pct) && pct > 0) {
+        await withTimeout(view.init({}), 20000, '分页初始化')
+        await withTimeout(Promise.resolve(view.goToFraction?.(Math.min(1, Math.max(0, pct / 100)))), 30000, '跳转阅读位置')
+      } else {
+        await withTimeout(view.init({ lastLocation: sp && typeof sp === 'string' ? sp : undefined }), 20000, '分页初始化')
+      }
+    } catch (e) {
+      throw friendlyOpenError(e)
+    }
+
+    // 预热：首屏排版要等字体/图片加载完才收敛（页数会从 3 跳到 6 之类），
+    // 这期间第一次翻页会被重排回滚，表现为「第一页怎么翻都不动」。
+    // 趁加载遮罩还在，先翻一页再翻回来，把这次重排消化掉，用户第一下就能翻动。
+    try {
+      await withTimeout(Promise.resolve(view.goRight?.()), 5000, '预热排版')
+      await withTimeout(Promise.resolve(view.goLeft?.()), 5000, '预热排版')
+      if (sp && typeof sp.index === 'number' && Array.isArray(sp.s)) {
+        await view.renderer.goTo({ index: sp.index, anchor: (doc: Document) => decodeRange(doc, sp) ?? doc.createRange() })
+      } else if (Number.isFinite(pct) && pct > 0) {
+        await Promise.resolve(view.goToFraction?.(Math.min(1, Math.max(0, pct / 100))))
+      } else {
+        await view.renderer.goTo({ index: 0, anchor: 0 })
+      }
+    } catch { /* 预热失败不影响基本阅读 */ }
+  }
+
+  private captureSelection() {
+    const contents: any[] = this.view?.renderer?.getContents?.() ?? []
+    for (const { doc, index } of contents) {
+      const sel = doc.getSelection?.()
+      if (!sel || sel.isCollapsed || !sel.rangeCount) continue
+      const range = sel.getRangeAt(0)
+      let cfi: string
+      try { cfi = this.view.getCFI(index, range) } catch { cfi = '' }
+      const inner = range.getBoundingClientRect()
+      // iframe 内坐标 → 页面坐标
+      const frame = doc.defaultView?.frameElement as HTMLElement | null
+      const fr = frame?.getBoundingClientRect()
+      const rect = fr
+        ? new DOMRect(fr.x + inner.x, fr.y + inner.y, inner.width, inner.height)
+        : inner
+      if (rect.width < 2 && rect.height < 2) continue
+      const enc = encodeRange(doc, index, range)
+      for (const cb of this.selCbs)
+        cb({
+          text: sel.toString().replace(/\s+/g, ' ').trim(),
+          anchor: { type: 'cfi', value: { value: cfi, ...enc } },
+          rect,
+        })
+      return
+    }
+  }
+
+  private sectionOf(index: number) {
+    return (this.view?.renderer?.getContents?.() ?? []).find((x: any) => x.index === index)
+  }
+
+  private drawOn(a: Annotation) {
+    const idx = this.annIndex.get(a.id)
+    if (idx === undefined) return
+    const sec = this.sectionOf(idx)
+    if (!sec?.overlayer) return
+    const range = decodeRange(sec.doc, anchorOf(a))
+    if (!range) return
+    try {
+      sec.overlayer.add(a.id, range, Overlayer.highlight, { color: a.color || 'rgba(255, 213, 0, 0.4)' })
+    } catch { /* ignore */ }
+  }
+
+  async goTo(anchor: Anchor) {
+    const v = anchor.value as any
+    if (anchor.type === 'cfi' && v && typeof v === 'object' && typeof v.index === 'number' && Array.isArray(v.s)) {
+      await this.view?.renderer?.goTo({
+        index: v.index,
+        anchor: (doc: Document) => decodeRange(doc, v) ?? doc.createRange(),
+      })
+      return
+    }
+    if (anchor.type === 'cfi' && typeof v === 'string') await this.view?.goTo(v)
+  }
+
+  async goToToc(node: TocNode) {
+    if (node.href) await this.view?.goTo(node.href)
+  }
+
+  async goToFraction(f: number) {
+    await this.view?.goToFraction?.(Math.min(Math.max(0, f), 1))
+  }
+
+  /** 全书检索：返回摘录 + CFI 锚点（结果同时以轮廓高亮画在正文里） */
+  async search(query: string, cap = 40): Promise<{ excerpt: string; anchor: Anchor }[]> {
+    const out: { excerpt: string; anchor: Anchor }[] = []
+    try {
+      for await (const r of this.view.search({ query })) {
+        if (r === 'done') break
+        if (r?.subitems) {
+          for (const s of r.subitems) {
+            out.push({ excerpt: String(s.excerpt ?? '').replace(/\s+/g, ' ').trim(), anchor: { type: 'cfi', value: s.cfi } })
+            if (out.length >= cap) return out
+          }
+        }
+      }
+    } catch { /* 检索失败返回已有结果 */ }
+    return out
+  }
+
+  deselect() {
+    try { this.view?.deselect?.() } catch { /* ignore */ }
+  }
+
+  applySettings(s: ReadingSettings) {
+    this.settings = s
+    const r = this.view?.renderer
+    const { bg, fg } = colorOf(s)
+    if (r) {
+      r.setAttribute('flow', s.flow === 'scrolled' ? 'scrolled' : 'paginated')
+      r.setAttribute('max-column-count', String(s.columns))
+      r.setAttribute('max-inline-size', `${s.maxWidth}px`)
+      r.setAttribute('max-block-size', '1600px')
+      try {
+        r.setStyles(`body {
+  font-family: ${fontStack(s.fontFamily)} !important;
+  font-size: ${Math.round(17 * s.fontSize)}px !important;
+  font-weight: ${s.fontWeight} !important;
+  background: ${bg} !important;
+  color: ${fg} !important;
+}
+${s.theme === 'ink' ? `/* 墨水屏：正文内同样禁动画/阴影/灰阶半透明，防抖动噪点 */
+*, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+img { filter: grayscale(1) !important; }
+a { color: #000 !important; text-decoration: underline !important; }` : ''}
+p {
+  line-height: ${s.lineHeight} !important;
+  margin: ${s.paraGap}em 0 !important;
+  ${s.indent ? 'text-indent: 2em !important;' : ''}
+  text-align: justify;
+}`)
+      } catch { /* 部分格式不支持注入样式 */ }
+    }
+    if (this.container) {
+      this.container.style.background = bg
+      this.container.style.filter = filterOf(s)
+    }
+    // 字号/栏宽变化后会重新分页，pages 要等一帧才收敛；先主动重算一次，
+    // 免得用户看到的第一屏还是旧分页、第一下翻页又被重排吞掉
+    requestAnimationFrame(() => {
+      try { (this.view?.renderer as any)?.expand?.() } catch { /* ignore */ }
+    })
+  }
+
+  /** 滑动翻页：滚动连续模式交给原生滚动；翻页前清掉划词选区，避免弹层残留 */
+  private turn(dir: 1 | -1) {
+    if (this.settings?.flow === 'scrolled') return
+    this.deselect()
+    if (dir > 0) this.next()
+    else this.prev()
+  }
+
+  /**
+   * foliate 的 paginator 在翻页进行中会 `if (this.#locked) return` 把请求直接吞掉，
+   * 而换节又要等下一节加载完（几百毫秒）—— 快速连滑就会丢页。
+   * 这里改成排队串行执行，把「被吞掉」变成「等前一次翻完再翻」。
+   */
+  private enqueueTurn(dir: 1 | -1) {
+    this.turnQueue.push(dir)
+    if (!this.draining) void this.drainTurns()
+  }
+
+  /** 当前阅读位置（section 索引 + 页号），用来判断一次翻页到底有没有生效 */
+  private position(): string {
+    const r = this.view?.renderer
+    return r ? `${r.index}:${r.page}` : ''
+  }
+
+  private async drainTurns() {
+    this.draining = true
+    try {
+      while (this.turnQueue.length && this.view) {
+        const dir = this.turnQueue.shift()!
+        const before = this.position()
+        try {
+          await (dir > 0 ? this.view.goRight?.() : this.view.goLeft?.())
+        } catch { /* 单次翻页失败不阻塞后续请求 */ }
+        // 首屏刚渲染完时，字体/图片还会触发一次重排（pages 会从 3 变 6），
+        // 这一次翻页会被重排回滚掉 —— 位置没变就补一次，否则用户会觉得「第一页翻不动」。
+        if (this.view && this.position() === before) {
+          await new Promise(r => setTimeout(r, 60))
+          try {
+            await (dir > 0 ? this.view.goRight?.() : this.view.goLeft?.())
+          } catch { /* ignore */ }
+        }
+      }
+    } finally {
+      this.draining = false
+      this.turnQueue = []
+    }
+  }
+
+  next() { this.enqueueTurn(1) }
+  prev() { this.enqueueTurn(-1) }
+
+  async addHighlight(a: Annotation) {
+    this.byId.set(a.id, a)
+    if (!this.annotations.some(x => x.id === a.id)) this.annotations.push(a)
+    const idx = anchorOf(a).index
+    if (idx !== undefined) this.annIndex.set(a.id, idx)
+    this.drawOn(a)
+  }
+
+  async removeHighlight(a: Annotation) {
+    this.byId.delete(a.id)
+    this.annotations = this.annotations.filter(x => x.id !== a.id)
+    const idx = this.annIndex.get(a.id)
+    this.annIndex.delete(a.id)
+    if (idx !== undefined) {
+      const sec = this.sectionOf(idx)
+      try { sec?.overlayer?.remove?.(a.id) } catch { /* ignore */ }
+    }
+  }
+
+  destroy() {
+    this.turnQueue = []
+    for (const off of this.swipeOffs) off()
+    this.swipeOffs = []
+    try { this.view?.close?.() } catch { /* ignore */ }
+    this.view?.remove()
+    this.view = null
+  }
+}

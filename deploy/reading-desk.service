@@ -1,0 +1,41 @@
+[Unit]
+Description=Reading Desk (阅读台)
+Documentation=file:///opt/reading/app/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=reading
+Group=reading
+WorkingDirectory=/opt/reading/app
+Environment=NODE_ENV=production
+Environment=PORT=6161
+Environment=HOST=0.0.0.0
+Environment=READING_DATA_DIR=/opt/reading/data
+Environment=READING_NOTES=/opt/reading/笔记
+Environment=READING_ROOT=/opt/reading/书
+# 服务器上没有 book-to-skill/extract.py 时用内置 EPUB 提取，不用装 python
+Environment=READING_NO_PYTHON=1
+# 解包缓存条数：1.7G 内存的机器压到 2，避免和别的服务抢内存
+Environment=EPUB_CACHE=2
+# 走 caddy 反代时，这两个域名发 Secure Cookie + HSTS（直接 IP:6161 访问不受影响）
+Environment=HTTPS_HOSTS=read.ali.355521.xyz
+# 标记由 systemd 托管：应用内「重启服务」靠它判断能不能安全退出
+Environment=MANAGED_BY=systemd
+ExecStart=/usr/local/bin/node server/index.js
+Restart=always
+RestartSec=3
+# node:sqlite 在部分 22.x 上仍是实验特性，会打一行警告，无碍
+StandardOutput=append:/var/log/reading-desk.log
+StandardError=append:/var/log/reading-desk.log
+
+# 基本加固：只允许写自己的目录
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/reading/data /opt/reading/笔记 /opt/reading/书 /var/log/reading-desk.log
+
+[Install]
+WantedBy=multi-user.target
