@@ -2,7 +2,7 @@ import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
 import multipart from '@fastify/multipart'
 import { unzipSync } from 'fflate'
-import { createReadStream } from 'node:fs'
+import { createReadStream, existsSync, readdirSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,6 +27,45 @@ const DIST_DIR = path.join(APP_ROOT, 'dist')
 const PORT = Number(process.env.PORT || 6161)
 
 const SUPPORTED = new Set(['.epub', '.mobi', '.azw', '.azw3', '.pdf', '.fb2', '.txt'])
+
+// ---------- 书源路径解析 ----------
+// 数据库里存的是绝对路径，换了机器（Windows 的 D:\projects\reading\书\x.epub 搬到 Linux）
+// 就全失效，表现为打开书籍 404。这里按「书/ 之后的相对部分」重挂到当前书库根，
+// 再不行就按文件名在书库里找回，避免迁移一次就要改一次数据库。
+let bookFileIndex = null
+function bookFileByName(name) {
+  if (!bookFileIndex) {
+    const map = new Map()
+    const walk = dir => {
+      let entries = []
+      try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const e of entries) {
+        const p = path.join(dir, e.name)
+        if (e.isDirectory()) walk(p)
+        else if (!map.has(e.name)) map.set(e.name, p)
+      }
+    }
+    walk(BOOKS_DIR)
+    bookFileIndex = map
+  }
+  return bookFileIndex.get(name)
+}
+
+function resolveBookFile(filePath) {
+  if (!filePath) return filePath
+  const raw = String(filePath)
+  if (existsSync(raw)) return raw
+  const norm = raw.replace(/\\/g, '/')
+  const idx = norm.lastIndexOf('/书/')
+  if (idx >= 0) {
+    const cand = path.join(BOOKS_DIR, norm.slice(idx + 3))
+    if (existsSync(cand)) return cand
+  }
+  const byName = bookFileByName(path.basename(norm))
+  if (byName && existsSync(byName)) return byName
+  return raw
+}
+
 const MIME = {
   '.pdf': 'application/pdf',
   '.epub': 'application/epub+zip',
@@ -301,6 +340,7 @@ async function extractEpubTextLocal(book) {
 }
 
 async function extractBookText(book) {
+  book = { ...book, file_path: resolveBookFile(book.file_path) }
   if (book.format === 'pdf') {
     const { stdout } = await execp('pdftotext', ['-enc', 'UTF-8', book.file_path, '-'])
     return { content: stdout, kind: 'pdf' }
@@ -439,6 +479,7 @@ app.post('/api/books/scan', async (req, reply) => {
   if (!requireAdmin(req, reply)) return
   const { fileName } = req.body ?? {}
   if (!fileName) return reply.code(400).send({ error: 'fileName required' })
+  bookFileIndex = null   // 书库有变动，按文件名兜底的索引要重建
   const asset = await addBook(resolveInBooks(fileName))
   return repo.bookForUser(req.user.id, asset.id)
 })
@@ -451,6 +492,7 @@ app.post('/api/books/upload', async (req, reply) => {
   await fs.mkdir(dir, { recursive: true })
   const filePath = path.join(dir, safeName(data.filename))
   await fs.writeFile(filePath, await data.toBuffer())
+  bookFileIndex = null
   const asset = await addBook(filePath)
   return repo.bookForUser(req.user.id, asset.id)
 })
@@ -615,11 +657,12 @@ app.get('/cover/:id', async (req, reply) => {
     return reply.send(await fs.readFile(path.join(COVERS_DIR, cached)))
   }
   try {
-    const r = book.format === 'epub' ? await readEpubCover(book.file_path)
-      : book.format === 'fb2' ? await readFb2Cover(book.file_path)
-      : book.format === 'pdf' ? await readPdfCover(book.file_path)
+    const coverPath = resolveBookFile(book.file_path)
+    const r = book.format === 'epub' ? await readEpubCover(coverPath)
+      : book.format === 'fb2' ? await readFb2Cover(coverPath)
+      : book.format === 'pdf' ? await readPdfCover(coverPath)
       : ['mobi', 'azw', 'azw3'].includes(book.format)
-        ? readMobiCoverData(await fs.readFile(book.file_path))
+        ? readMobiCoverData(await fs.readFile(coverPath))
       : null
     if (!r?.data?.length) throw new Error('no cover')
     const ext = Object.entries(IMG_MIME).find(([, v]) => v === r.type)?.[0] ?? '.jpg'
@@ -651,6 +694,7 @@ function resolveZipPath(baseDir, rel) {
 }
 
 async function loadEpub(book) {
+  book = { ...book, file_path: resolveBookFile(book.file_path) }
   const st = await fs.stat(book.file_path)
   const hit = epubCache.get(book.id)
   if (hit && hit.mtimeMs === st.mtimeMs) return hit
@@ -809,11 +853,13 @@ app.get('/api/books/:id/epub-asset', async (req, reply) => {
 app.get('/files/:id', async (req, reply) => {
   const book = repo.bookForUser(req.user.id, req.params.id, { includeRemoved: true })
   if (!book) return reply.code(404).send({ error: 'book not found' })
-  const stat = await fs.stat(book.file_path).catch(() => null)
-  if (!stat) return reply.code(404).send({ error: 'file missing' })
+  // 数据库里的绝对路径可能是另一台机器的（迁移/搬家），解析不到就按书库根重挂
+  const filePath = resolveBookFile(book.file_path)
+  const stat = await fs.stat(filePath).catch(() => null)
+  if (!stat) return reply.code(404).send({ error: 'file missing', path: book.file_path })
 
   const size = stat.size
-  const type = MIME[path.extname(book.file_path).toLowerCase()] ?? 'application/octet-stream'
+  const type = MIME[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream'
   // 强校验器：pdf.js 分片重试、浏览器断点续传都靠它判断「文件还是不是同一份」
   const etag = `W/"${size.toString(16)}-${Math.round(stat.mtimeMs).toString(16)}"`
   const lastModified = stat.mtime.toUTCString()
@@ -828,7 +874,7 @@ app.get('/files/:id', async (req, reply) => {
 
   const full = () => {
     reply.header('content-length', String(size))
-    return reply.send(createReadStream(book.file_path))
+    return reply.send(createReadStream(filePath))
   }
 
   const rangeHeader = req.headers.range
@@ -867,7 +913,7 @@ app.get('/files/:id', async (req, reply) => {
   reply.code(206)
     .header('content-range', `bytes ${start}-${end}/${size}`)
     .header('content-length', String(end - start + 1))
-  return reply.send(createReadStream(book.file_path, { start, end }))
+  return reply.send(createReadStream(filePath, { start, end }))
 })
 
 // 标注（每用户独立）
