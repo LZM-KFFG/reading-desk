@@ -924,6 +924,8 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
               }}
               onReady={() => setLoading(false)}
               onTap={() => toggleChromeRef.current()}
+              // 轻量模式随时能回到原版排版（划线与批注只在这个模式里）
+              onExit={() => { useLite(null); setError(''); setReloadKey(k => k + 1) }}
               // 分章失败（不是 EPUB、解包出错）就退到纯文字，别让用户卡在错误页
               onError={() => useLite('text')}
             />
@@ -1162,6 +1164,11 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
               )}
               <button onClick={() => { setSheet(false); void openNoteEditor('03', '九要素笔记') }}><span className="ico">📝</span>笔记</button>
               <button onClick={() => { setSheet(false); setShowSettings(true) }}><span className="ico">Aa</span>排版</button>
+              {liteMode && (
+                <button onClick={() => {
+                  setSheet(false); useLite(null); setError(''); setReloadKey(k => k + 1)
+                }}><span className="ico">📖</span>原版排版</button>
+              )}
               <button onClick={() => { setSheet(false); onBack() }}><span className="ico">←</span>书架</button>
             </div>
           </div>

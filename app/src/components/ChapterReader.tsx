@@ -19,17 +19,21 @@ interface Props {
   onError?: (msg: string) => void
   /** 轻点正文（非链接、非拖拽）时回调：手机端用来呼出/收起工具栏 */
   onTap?: () => void
+  /** 想回到原版排版（划线与批注只有那个模式有） */
+  onExit?: () => void
 }
 
 interface ChapterMeta { i: number; title: string; size: number }
 
 const chapterKey = (bookId: string) => `rd-chapter:${bookId}`
 
-export default function ChapterReader({ bookId, settings, onReady, onProgress, onError, onTap }: Props) {
+export default function ChapterReader({ bookId, settings, onReady, onProgress, onError, onTap, onExit }: Props) {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const swipeOffRef = useRef<(() => void) | null>(null)
   const onTapRef = useRef(onTap)
   onTapRef.current = onTap
+  const onExitRef = useRef(onExit)
+  onExitRef.current = onExit
   /** 下次文档加载完要落到的滚动比例（0 = 顶部） */
   const pendingRatio = useRef(0)
   /** 当前章的原始 HTML（改字号/切分页模式时重排用，避免从渲染后的文档里再抠一次） */
@@ -83,7 +87,7 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
         if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`)
         if (!alive) return
         rawRef.current = j.html || ''
-        setDoc(buildDoc(rawRef.current, settings))
+        setDoc(buildDoc(rawRef.current, settings, footHtml(j.total, idx, Boolean(onExitRef.current))))
         setTitle(j.title || '')
         totalRef.current = j.total ?? totalRef.current
         setErr('')
@@ -112,7 +116,7 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
     const ratio = scrollRatio(frame)
     pendingRatio.current = ratio
     // 用抓下来的原始章节 HTML 重建：不能从当前文档里抠 body —— 分页包装层会被一起抠出来
-    setDoc(buildDoc(rawRef.current, settings))
+    setDoc(buildDoc(rawRef.current, settings, footHtml(totalRef.current, idxRef.current, Boolean(onExitRef.current))))
   }, [settingsKey, settings])
 
   const report = useCallback(() => {
@@ -189,6 +193,9 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
               onPrev: () => turnPage(-1),
             })
             bindTap(frame.contentDocument, () => onTapRef.current?.())
+            // 章末出口：点「下一章」不再经过手势；「改用原版排版」清掉轻量模式
+            frame.contentDocument.getElementById('rd-next')?.addEventListener('click', () => go(1))
+            frame.contentDocument.getElementById('rd-exit')?.addEventListener('click', () => onExitRef.current?.())
             // 分页模式下：旋转屏幕 / 图片加载完成都会让列宽列数变化，
             // 已翻到的位置要按「页号」重新落位，否则会停在半页处
             const reflow = () => {
@@ -226,7 +233,7 @@ function bindTap(doc: Document, onTap: () => void) {
   doc.addEventListener('pointerdown', e => { x0 = e.clientX; y0 = e.clientY; t0 = Date.now() }, { passive: true, capture: true })
   doc.addEventListener('click', e => {
     const t = e.target as HTMLElement | null
-    if (t?.closest?.('a[href]')) return
+    if (t?.closest?.('a[href], button')) return
     if (Date.now() - t0 > 600) return
     if (Math.abs(e.clientX - x0) > 14 || Math.abs(e.clientY - y0) > 14) return
     onTap()
@@ -251,6 +258,14 @@ function applyPage(el: HTMLElement, page: number) {
   const p = Math.min(total - 1, Math.max(0, page))
   el.dataset.page = String(p)
   el.style.transform = `translateX(${-p * w}px)`
+}
+
+/** 章末出口：下一章 / 改回原版排版。放在正文末尾，滚到底或翻到最后自然看到 */
+function footHtml(total: number, idx: number, canExit: boolean): string {
+  const hasNext = Number.isFinite(total) && total > 0 ? idx < total - 1 : true
+  const next = hasNext ? '<button id="rd-next" type="button">下一章 →</button>' : '<span>已是最后一章</span>'
+  const exit = canExit ? '<button id="rd-exit" type="button">改用原版排版</button>' : ''
+  return `<div class="rd-end">— 本章完 —<br>${next}${exit}</div>`
 }
 
 function scrollRatio(frame: HTMLIFrameElement | null): number {
@@ -282,7 +297,7 @@ function restoreRatio(frame: HTMLIFrameElement | null, ratio: number) {
   if (max > 0) el.scrollTop = max * r
 }
 
-function buildDoc(body: string, s: ReadingSettings): string {
+function buildDoc(body: string, s: ReadingSettings, foot = ''): string {
   const { bg, fg } = colorOf(s)
   const paginated = s.flow === 'paginated'
   // 分页：正文塞进 #rd-flow，用 CSS 多栏 + 横向滚动做「一屏一页」；
@@ -324,6 +339,10 @@ function buildDoc(body: string, s: ReadingSettings): string {
   table { max-width: 100%; border-collapse: collapse; }
   td, th { border: 1px solid currentColor; padding: 4px 6px; }
   .chapter-rt { text-align: center; color: ${fg}; opacity: .6; font-size: .85em; padding: 8px 0 16px; }
+  .rd-end { margin: 32px 20px 24px; padding-top: 16px; border-top: 1px solid ${fg}; opacity: .75;
+    text-align: center; font-size: .85em; line-height: 2; }
+  .rd-end button { display: inline-block; margin: 6px 4px; padding: 8px 16px; border-radius: 999px;
+    border: 1px solid currentColor; background: none; color: inherit; font-size: 1em; }
   ${s.theme === 'ink' ? '*,*::before,*::after{transition:none!important;animation:none!important;box-shadow:none!important} img{filter:grayscale(1)}' : ''}
-</style></head><body>${paginated ? `<div id="rd-flow"><div id="rd-flow-inner">${body}</div></div>` : body}</body></html>`
+</style></head><body>${paginated ? `<div id="rd-flow"><div id="rd-flow-inner">${body}${foot}</div></div>` : body + foot}</body></html>`
 }
