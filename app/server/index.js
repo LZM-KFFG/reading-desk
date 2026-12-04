@@ -650,11 +650,20 @@ app.delete('/api/categories/:id', async (req, reply) => {
 app.get('/cover/:id', async (req, reply) => {
   const book = repo.bookForUser(req.user.id, req.params.id, { includeRemoved: true })
   if (!book) return reply.code(404).send({ error: 'book not found' })
-  const cached = (await fs.readdir(COVERS_DIR).catch(() => [])).find(f => f.startsWith(book.id + '.'))
-  if (cached) {
-    reply.header('cache-control', 'public, max-age=604800')
-    reply.type(IMG_MIME[path.extname(cached)] ?? 'image/jpeg')
-    return reply.send(await fs.readFile(path.join(COVERS_DIR, cached)))
+  // 直接按扩展名探测，别每次请求都把封面目录读一遍（书架一屏 20 本就 20 次 readdir）
+  for (const ext of Object.keys(IMG_MIME)) {
+    const hit = path.join(COVERS_DIR, book.id + ext)
+    const data = await fs.readFile(hit).catch(() => null)
+    if (data) {
+      reply.header('cache-control', 'public, max-age=604800')
+      reply.type(IMG_MIME[ext])
+      return reply.send(data)
+    }
+  }
+  // 没有封面的书（纯文字 EPUB）每次进书架都会重新解包去找 —— 落一个标记，之后直接 404
+  const missMark = path.join(COVERS_DIR, book.id + '.nocover')
+  if (await fs.readFile(missMark).then(() => true, () => false)) {
+    return reply.code(404).send({ error: 'no cover' })
   }
   try {
     const coverPath = resolveBookFile(book.file_path)
@@ -670,6 +679,7 @@ app.get('/cover/:id', async (req, reply) => {
     reply.header('cache-control', 'public, max-age=604800').type(r.type)
     return reply.send(r.data)
   } catch {
+    await fs.writeFile(missMark, '').catch(() => {})
     return reply.code(404).send({ error: 'no cover' })
   }
 })

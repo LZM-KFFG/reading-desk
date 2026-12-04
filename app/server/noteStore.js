@@ -123,9 +123,10 @@ export function createNoteStore({ PROJECT_ROOT, NOTES_ROOT, user, getBook, listA
   }
 
   const resolveDir = book => {
-    const dir = path.isAbsolute(book.notes_dir)
-      ? book.notes_dir
-      : path.join(PROJECT_ROOT, book.notes_dir)
+    // 数据库里的相对路径可能带着 Windows 反斜杠（从 Windows 迁过来的库），
+    // 在 Linux 上反斜杠不是分隔符，会被当成文件名 → 判成「越界」直接 403
+    const raw = String(book.notes_dir).replace(/\\/g, '/')
+    const dir = path.isAbsolute(raw) ? raw : path.join(PROJECT_ROOT, raw)
     if (!inside(notesRoot, dir)) {
       throw Object.assign(new Error('笔记路径越界'), { statusCode: 403 })
     }
