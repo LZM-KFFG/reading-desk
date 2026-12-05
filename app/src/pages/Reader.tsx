@@ -327,13 +327,15 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
 
   // 轻点正文：有面板开着就先全部收起，否则切换顶栏/底栏的显隐。
   // 这条路径原版排版和分章/文字模式共用，否则进入轻量模式后就没有任何入口能叫出「Aa 排版」。
+  // 桌面端也必须先收起：正文在 iframe 里，点击压根冒泡不到外层那个 onClick，
+  // 不做这一步就会出现「点正文空白处，排版面板还挂在那儿下不来」。
   const toggleChrome = useCallback(() => {
-    if (!uiRef.current.phone) return
     if (uiRef.current.busy) {
       setShowSettings(false); setSheet(false); setSideOpen(false)
       setAnnPopup(null); setSel(null); clearSel()
       return
     }
+    if (!uiRef.current.phone) return
     setChrome(v => !v)
   }, [clearSel])
   toggleChromeRef.current = toggleChrome
@@ -358,10 +360,24 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
     }
   }, [sel, annPopup, clearSel])
 
+  // 排版面板 / 更多面板打开时，点面板之外的任何地方都收起。
+  // 正文在 iframe 里那部分靠 toggleChrome（引擎的轻点回调）兜住，这里管的是侧栏、
+  // 顶栏按钮、以及各种 stopPropagation 过的按钮 —— 否则会出现「点了别处面板还赖着」。
+  useEffect(() => {
+    if (!showSettings && !sheet) return
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t?.closest?.('.settings-pop, .sheet, [data-pop-anchor]')) return
+      setShowSettings(false); setSheet(false)
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    return () => window.removeEventListener('pointerdown', onDown, true)
+  }, [showSettings, sheet])
+
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
       if (noteDraft || annPopup) return
-      if (e.key === 'Escape') { clearSel(); setAnnPopup(null) }
+      if (e.key === 'Escape') { clearSel(); setAnnPopup(null); setShowSettings(false); setSheet(false) }
       if (e.key === 'ArrowLeft') engineRef.current?.prev()
       if (e.key === 'ArrowRight') engineRef.current?.next()
     }
@@ -571,7 +587,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
         {!phone && (
           <>
             <button className="btn ghost" onClick={e => { e.stopPropagation(); void doBookmark() }}>🔖<span className="btn-txt"> 书签</span></button>
-            <button className={`btn ghost ${showSettings ? 'on-a' : ''}`}
+            <button className={`btn ghost ${showSettings ? 'on-a' : ''}`} data-pop-anchor="1"
               onClick={e => { e.stopPropagation(); setShowSettings(v => !v) }}>Aa</button>
             {settings.inkEnabled && (
               <button className={`btn ghost ${inkOn ? 'on-a' : ''}`} title="手写批注（压感笔 / 防掌触）"
@@ -1147,7 +1163,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
                 onMouseUp={commitJump} onTouchEnd={commitJump} onKeyUp={commitJump} onBlur={commitJump} />
               <span className="rb-pct">{dragPct ?? Math.round(percent)}%</span>
             </div>
-            <button className={`rb-btn${showSettings ? ' on' : ''}`} onClick={() => setShowSettings(v => !v)}>
+            <button className={`rb-btn${showSettings ? ' on' : ''}`} data-pop-anchor="1" onClick={() => setShowSettings(v => !v)}>
               <span>Aa</span><em>排版</em>
             </button>
             <button className="rb-btn" onClick={() => setSheet(true)}>
