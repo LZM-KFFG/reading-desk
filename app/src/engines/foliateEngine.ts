@@ -147,6 +147,12 @@ export class FoliateEngine implements Engine {
   /** 滚动连续模式：同一拍内的滚轮位移先累积，避免一帧里多次 setTimeout 互相盖掉 */
   private pendingPx = 0
   private pendingTimer: number | undefined
+  /** 章末换章节流：滚着滚轮不连跳好几章 */
+  private lastEdgeTurn = 0
+  /** 浏览器会不会把 iframe 里滚不动的滚轮「链」到外层滚动容器：null = 还没测出来 */
+  private chainWorks: boolean | null = null
+  /** 本次滚轮是不是落在正文 iframe 里（决定要不要先赌浏览器原生滚动） */
+  private inFrame = false
   /** 滚轮：分页模式翻页，滚动模式滚容器（判定见 wheel.ts） */
   private wheelTurner = createWheelTurner({
     isScrolled: () => this.settings?.flow === 'scrolled',
@@ -156,10 +162,14 @@ export class FoliateEngine implements Engine {
   })
   private onDocWheel = (e: WheelEvent) => {
     // 内容 iframe 会吞掉滚轮事件，必须挂在内容文档上才能翻页 / 滚动
-    this.wheelTurner(e)
+    this.inFrame = true
+    try { this.wheelTurner(e) } finally { this.inFrame = false }
   }
   /** 外层（正文热区之上）的滚轮也走同一套判定，避免两条路径两套手感 */
-  wheel(e: WheelEvent) { this.wheelTurner(e) }
+  wheel(e: WheelEvent) {
+    this.inFrame = false
+    this.wheelTurner(e)
+  }
 
   onRelocate(cb: (r: RelocateInfo) => void) { this.relocCbs.push(cb) }
   onSelect(cb: (s: SelectionInfo | null) => void) { this.selCbs.push(cb) }
@@ -313,8 +323,8 @@ export class FoliateEngine implements Engine {
     // 这期间第一次翻页会被重排回滚，表现为「第一页怎么翻都不动」。
     // 趁加载遮罩还在，先翻一页再翻回来，把这次重排消化掉，用户第一下就能翻动。
     try {
-      await withTimeout(Promise.resolve(view.goRight?.()), 5000, '预热排版')
-      await withTimeout(Promise.resolve(view.goLeft?.()), 5000, '预热排版')
+      await withTimeout(Promise.resolve(view.next?.()), 5000, '预热排版')
+      await withTimeout(Promise.resolve(view.prev?.()), 5000, '预热排版')
       if (sp && typeof sp.index === 'number' && Array.isArray(sp.s)) {
         await view.renderer.goTo({ index: sp.index, anchor: (doc: Document) => decodeRange(doc, sp) ?? doc.createRange() })
       } else if (Number.isFinite(pct) && pct > 0) {
@@ -393,13 +403,21 @@ export class FoliateEngine implements Engine {
    *
    * 分页容器的滚动节点在 foliate 的 closed shadow root 里，从外面拿不到，
    * 只能借 `renderer.start`（当前滚动位置）/ `viewSize`（内容总高）算。
-   * 另外浏览器可能已经把 iframe 里的滚轮链到了外层滚动容器（Chrome/Edge 会），
-   * 也可能没链（Safari / 旧内核）——所以先让它自己滚，下一拍位置还是没动才手动兜底，
-   * 否则一次滚轮会滚两倍距离。
+   *
+   * 关键是不能「一边让浏览器原生滚、一边自己再补一次」——
+   * 实测那样一格 240px 的滚轮会滚出 480px。所以先探一次：
+   * 这批位移浏览器到底有没有自己滚（Chrome/Edge 会把 iframe 里滚不动的滚轮链到外层容器），
+   * 有就只做边界判定，没有就把这一批一次性补到「起点 + 位移」这个绝对目标上。
+   * 测出来的结果记住（chainWorks），后续不再反复试探。
    */
   scrollByPx(px: number) {
     const r: any = this.view?.renderer
     if (!r) return
+    // 热区上的滚轮不会落到分页容器，浏览器也无从链，直接自己滚
+    if (!this.inFrame || this.chainWorks === false) {
+      this.scrollNow(px)
+      return
+    }
     this.pendingPx += px
     if (this.pendingTimer) return
     const before = Math.abs(Number(r.start) || 0)
@@ -410,15 +428,27 @@ export class FoliateEngine implements Engine {
       const rr: any = this.view?.renderer
       if (!rr) return
       const now = Math.abs(Number(rr.start) || 0)
-      if (Math.abs(now - before) >= 1) {   // 浏览器已经把这批滚轮滚掉了
-        this.advanceIfAtEdge(delta, now)
+      if (this.chainWorks === null) this.chainWorks = Math.abs(now - before) >= 1
+      if (!this.chainWorks) {
+        const max = this.scrollMax()
+        const target = Math.min(max, Math.max(0, before + delta))
+        try { rr.containerPosition = target } catch { /* ignore */ }
+        this.advanceIfAtEdge(delta, target)
         return
       }
-      const max = this.scrollMax()
-      const target = Math.min(max, Math.max(0, before + delta))
-      try { rr.containerPosition = target } catch { /* ignore */ }
-      this.advanceIfAtEdge(delta, target)
-    }, 0) as unknown as number
+      this.advanceIfAtEdge(delta, now)
+    }, 140) as unknown as number
+  }
+
+  /** 手动滚一段（绝对目标，不会叠加）；顺带做章末/章首判定 */
+  private scrollNow(px: number) {
+    const r: any = this.view?.renderer
+    if (!r) return
+    const before = Math.abs(Number(r.start) || 0)
+    const max = this.scrollMax()
+    const target = Math.min(max, Math.max(0, before + px))
+    try { r.containerPosition = target } catch { /* ignore */ }
+    this.advanceIfAtEdge(px, target)
   }
 
   private scrollMax(): number {
@@ -430,6 +460,7 @@ export class FoliateEngine implements Engine {
   /**
    * 滚动连续模式的一个硬伤：本章滚到底以后就停住了，得自己去点目录才能换章。
    * 滚到头还在往下滚，就把这一格交给「下一节」——读起来才是真正连续的。
+   * 换章后 800ms 内不再吃「到底」判定，不然一直滚着滚轮会连着跳好几章。
    */
   private advanceIfAtEdge(px: number, pos: number) {
     if (this.settings?.flow !== 'scrolled') return
@@ -438,9 +469,11 @@ export class FoliateEngine implements Engine {
     const viewSize = Number(r.viewSize) || 0
     // 首屏还没排版时 viewSize 是 0，这时候「到底了」是假的，别一滚就跳章
     if (viewSize <= 0 || !Number.isFinite(pos)) return
+    const now = Date.now()
+    if (now - this.lastEdgeTurn < 800) return
     const max = this.scrollMax()
-    if (px > 0 && pos >= max - 2 && !r.atEnd) this.enqueueTurn(1)
-    else if (px < 0 && pos <= 2 && !r.atStart) this.enqueueTurn(-1)
+    if (px > 0 && pos >= max - 2 && !r.atEnd) { this.lastEdgeTurn = now; this.enqueueTurn(1) }
+    else if (px < 0 && pos <= 2 && !r.atStart) { this.lastEdgeTurn = now; this.enqueueTurn(-1) }
   }
 
   /** 全书检索：返回摘录 + CFI 锚点（结果同时以轮廓高亮画在正文里） */
@@ -465,6 +498,8 @@ export class FoliateEngine implements Engine {
   }
 
   applySettings(s: ReadingSettings) {
+    // 切换排版（分页 ↔ 滚动）后 iframe 会重建，之前测的「浏览器会不会链式滚动」不再作数
+    if (this.settings && this.settings.flow !== s.flow) this.chainWorks = null
     this.settings = s
     const r = this.view?.renderer
     const { bg, fg } = colorOf(s)
@@ -524,8 +559,24 @@ p {
 
   /** 当前阅读位置（section 索引 + 页号），用来判断一次翻页到底有没有生效 */
   private position(): string {
-    const r = this.view?.renderer
-    return r ? `${r.index}:${r.page}` : ''
+    const r: any = this.view?.renderer
+    if (!r) return ''
+    const sec = r.getContents?.()[0]?.index
+    return `${sec ?? 'x'}:${r.page}`
+  }
+
+  /**
+   * 翻页方向：**必须用 view.next()/prev()，不能用 goRight()/goLeft()**。
+   * foliate 的 goRight 是按 `book.dir` 取反的（rtl 书里「往右」= 上一页），
+   * 而中文 EPUB 里 page-progression-direction 被误标成 rtl 的一抓一把——
+   * 这种书内容其实是横排 ltr，走 goRight 就会出现「往下滚反而往回到上一页」。
+   * next/prev 是方向无关的语义，交给 renderer 自己按实际排版决定。
+   */
+  private async turnPage(dir: 1 | -1) {
+    const v = this.view
+    if (!v) return
+    if (dir > 0) await (v.next ? v.next() : v.goRight?.())
+    else await (v.prev ? v.prev() : v.goLeft?.())
   }
 
   private async drainTurns() {
@@ -535,14 +586,14 @@ p {
         const dir = this.turnQueue.shift()!
         const before = this.position()
         try {
-          await (dir > 0 ? this.view.goRight?.() : this.view.goLeft?.())
+          await this.turnPage(dir)
         } catch { /* 单次翻页失败不阻塞后续请求 */ }
         // 首屏刚渲染完时，字体/图片还会触发一次重排（pages 会从 3 变 6），
         // 这一次翻页会被重排回滚掉 —— 位置没变就补一次，否则用户会觉得「第一页翻不动」。
         if (this.view && this.position() === before) {
           await new Promise(r => setTimeout(r, 60))
           try {
-            await (dir > 0 ? this.view.goRight?.() : this.view.goLeft?.())
+            await this.turnPage(dir)
           } catch { /* ignore */ }
         }
       }

@@ -40,6 +40,8 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
   onExitRef.current = onExit
   /** 下次文档加载完要落到的滚动比例（0 = 顶部） */
   const pendingRatio = useRef(0)
+  /** 章末/章首「继续滚就换章」的冷却时间戳，防止一路滚过去连跳好几章 */
+  const edgeTurnRef = useRef(0)
   /** 当前章的原始 HTML（改字号/切分页模式时重排用，避免从渲染后的文档里再抠一次） */
   const rawRef = useRef('')
   /** 分页模式（CSS 多栏 + 横向滚动）还是滚动模式 */
@@ -198,6 +200,21 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
               onPrev: () => turnPage(-1),
             })
             bindTap(frame.contentDocument, () => onTapRef.current?.())
+            // 滚动连续模式下的章末出口：滚到底再往下滚就进下一章（滚到顶再往上滚上一章）。
+            // 分章模式是整章连续滚动，读者不会为了换章专门去找底栏按钮，
+            // 所以这里要跟原版排版模式一样「滚到头自然接上下一章」。
+            frame.contentDocument.addEventListener('wheel', e => {
+              if (paginatedRef.current) return
+              const doc = frame.contentDocument!
+              const el: any = doc.scrollingElement || doc.documentElement
+              const max = el.scrollHeight - el.clientHeight
+              const now = Date.now()
+              // max ≤ 2：整章一屏就装得下，往下滚就该直接换章，否则会卡住
+              const fits = max <= 2
+              if (now - edgeTurnRef.current < 900) return
+              if (e.deltaY > 0 && (fits || max - el.scrollTop <= 2)) { edgeTurnRef.current = now; go(1) }
+              else if (e.deltaY < 0 && (fits || el.scrollTop <= 2)) { edgeTurnRef.current = now; go(-1) }
+            }, { passive: true })
             // 章末出口：点「下一章」不再经过手势；「改用原版排版」清掉轻量模式
             frame.contentDocument.getElementById('rd-next')?.addEventListener('click', () => go(1))
             frame.contentDocument.getElementById('rd-exit')?.addEventListener('click', () => onExitRef.current?.())
