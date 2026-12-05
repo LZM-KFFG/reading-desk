@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { colorOf, fontStack, type ReadingSettings } from '../settings'
 import { attachSwipe, SWIPE_PRESETS } from '../swipe'
+import { createWheelTurner } from '../wheel'
 
 interface Props {
   bookId: string
@@ -38,6 +39,8 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
   onTapRef.current = onTap
   const onExitRef = useRef(onExit)
   onExitRef.current = onExit
+  const onErrorRef = useRef(onError)
+  onErrorRef.current = onError
   /** 下次文档加载完要落到的滚动比例（0 = 顶部） */
   const pendingRatio = useRef(0)
   /** 章末/章首「继续滚就换章」的冷却时间戳，防止一路滚过去连跳好几章 */
@@ -76,11 +79,13 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
         const msg = String((e as any)?.message ?? e)
         if (!alive) return
         setErr(`分章模式不可用：${msg}`)
-        onError?.(msg)
+        onErrorRef.current?.(msg)
       }
     })()
     return () => { alive = false }
-  }, [bookId, onError])
+    // onError 每次渲染都是新函数，放进依赖会让「滚一页进度变一下」就重新拉一次章节列表
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookId])
 
   // 取当前章
   useEffect(() => {
@@ -103,7 +108,7 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
         const msg = String((e as any)?.message ?? e)
         if (!alive) return
         setErr(`第 ${idx + 1} 章加载失败：${msg}`)
-        onError?.(msg)
+        onErrorRef.current?.(msg)
       } finally {
         if (alive) setBusy(false)
       }
@@ -113,8 +118,9 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId, idx])
 
-  // 字号/主题变化：重写文档，尽量保住滚动位置
-  const settingsKey = `${settings.theme}|${settings.fontSize}|${settings.lineHeight}|${settings.fontFamily}|${settings.indent}|${settings.flow}`
+  // 字号/主题变化：重写文档，尽量保住滚动位置。
+  // buildDoc 用到什么字段就得进这个 key，否则改了设置（段距/字重/自定义配色）分章模式不生效
+  const settingsKey = `${settings.theme}|${settings.customBg}|${settings.customFg}|${settings.fontSize}|${settings.fontWeight}|${settings.lineHeight}|${settings.paraGap}|${settings.fontFamily}|${settings.indent}|${settings.flow}`
   const lastKey = useRef(settingsKey)
   useEffect(() => {
     if (lastKey.current === settingsKey) return
@@ -165,8 +171,11 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
   // 桌面端方向键：分页模式翻页、滚动模式切章
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' || e.key === 'PageDown') turnPage(1)
-      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') turnPage(-1)
+      // 在检索框 / 笔记输入框里按方向键是移动光标，不是翻页
+      const t = e.target as HTMLElement | null
+      if (t?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); turnPage(1) }
+      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); turnPage(-1) }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -200,11 +209,19 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
               onPrev: () => turnPage(-1),
             })
             bindTap(frame.contentDocument, () => onTapRef.current?.())
+            // 分页模式下的滚轮翻页（正文在 iframe 里，外层的滚轮根本进不来，
+            // 之前这里只有滚动模式的边界判定，分页下滚轮是死的）
+            const turner = createWheelTurner({
+              isScrolled: () => false,
+              onNext: () => turnPage(1),
+              onPrev: () => turnPage(-1),
+              onScrollPx: () => {},
+            })
             // 滚动连续模式下的章末出口：滚到底再往下滚就进下一章（滚到顶再往上滚上一章）。
             // 分章模式是整章连续滚动，读者不会为了换章专门去找底栏按钮，
             // 所以这里要跟原版排版模式一样「滚到头自然接上下一章」。
             frame.contentDocument.addEventListener('wheel', e => {
-              if (paginatedRef.current) return
+              if (paginatedRef.current) { turner(e); return }
               const doc = frame.contentDocument!
               const el: any = doc.scrollingElement || doc.documentElement
               const max = el.scrollHeight - el.clientHeight

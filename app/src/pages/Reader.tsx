@@ -16,7 +16,7 @@ import ChapterReader from '../components/ChapterReader'
 import { isEinkDisplay, pageKeyOf } from '../ink'
 import { useDevice, saveUiMode } from '../device'
 import MindmapView from '../components/MindmapView'
-import { loadSettings, saveSettings, THEMES, FONTS, colorOf, DEFAULT_SETTINGS, type ReadingSettings, type Theme } from '../settings'
+import { loadSettings, saveSettings, THEMES, FONTS, colorOf, filterOf, DEFAULT_SETTINGS, type ReadingSettings, type Theme } from '../settings'
 
 // 红绿灯三色：绿=理解（普通划线）、黄=存疑、红=不懂（后两者自动归入「任何疑问」）
 const HL_COLORS = [
@@ -377,9 +377,12 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
       if (noteDraft || annPopup) return
+      // 在输入框 / 下拉框 / 笔记编辑器里按方向键是移动光标，不是翻页
+      const t = e.target as HTMLElement | null
+      if (t?.closest?.('input, textarea, select, [contenteditable="true"]')) return
       if (e.key === 'Escape') { clearSel(); setAnnPopup(null); setShowSettings(false); setSheet(false) }
-      if (e.key === 'ArrowLeft') engineRef.current?.prev()
-      if (e.key === 'ArrowRight') engineRef.current?.next()
+      if (e.key === 'ArrowLeft') { e.preventDefault(); engineRef.current?.prev() }
+      if (e.key === 'ArrowRight') { e.preventDefault(); engineRef.current?.next() }
     }
     window.addEventListener('keydown', f)
     return () => window.removeEventListener('keydown', f)
@@ -488,17 +491,19 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
 
   const doSearch = async () => {
     const q = searchQ.trim()
-    if (!q || !engineRef.current || !book) return
+    if (!q || !book) return
     setSearchNote('检索中…'); setHits([]); setQaAnswer(null)
     try {
-      if (book.format === 'pdf') {
+      // PDF 与轻量模式（分章 / 纯文字）都没有可检索的排版引擎，走服务端全文；
+      // 原来这里直接 `!engineRef.current` 返回，轻量模式下点「搜」毫无反应。
+      if (book.format === 'pdf' || !engineRef.current) {
         const r = await api.searchBook(bookId, q)
         if (!r.available) { setSearchNote('本书全文未提取，检索不可用'); return }
         if (!r.matches.length) { setSearchNote('（无结果）'); return }
         setHits(r.matches.map(m => ({
           excerpt: m.context,
-          label: m.locator.page ? `第 ${m.locator.page} 页` : '',
-          anchor: { type: 'pdf', value: { page: m.locator.page! } } as Anchor,
+          label: m.locator.page ? `第 ${m.locator.page} 页` : (m.locator.percent != null ? `约 ${m.locator.percent}%` : ''),
+          anchor: m.locator.page ? ({ type: 'pdf', value: { page: m.locator.page } } as Anchor) : null,
         })))
         setSearchNote('')
       } else {
@@ -912,7 +917,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
                 {hits.map((h, i) => (
                   <div key={i} className="mark-item" onClick={() => { setSideOpen(false); if (h.anchor) void engineRef.current?.goTo(h.anchor) }}>
                     <div className="mark-quote">{h.excerpt}</div>
-                    {h.label && <div className="mark-note">{h.label} · 点击跳转</div>}
+                    {h.label && <div className="mark-note">{h.label}{h.anchor ? ' · 点击跳转' : ''}</div>}
                   </div>
                 ))}
                 {!qaBusy && searchNote && <div className="side-empty">{searchNote}</div>}
@@ -929,7 +934,10 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
           )}
         </aside>
 
-        <main className="page-area" ref={pageAreaRef} onClick={() => clearSel()}>
+        {/* 轻量模式没有排版引擎的容器滤镜，亮度/对比度/护眼黄滑杆原本拖了没反应。
+            原版排版交给 engine-host 自己处理，这里只在分章 / 纯文字模式下补上同一套滤镜。 */}
+        <main className="page-area" ref={pageAreaRef} onClick={() => clearSel()}
+          style={liteMode ? { filter: filterOf(effSettings) || undefined } : undefined}>
           <div ref={containerRef} className="engine-host" style={liteMode ? { display: 'none' } : undefined} />
           {liteMode === 'chapter' && (
             <ChapterReader
@@ -1102,7 +1110,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
               <p className="ne-warn">⚠ 「手动区」标记之间的内容在自动同步时不会被覆盖，请保留标记。</p>
             )}
             {notePreview
-              ? <pre className="ne-preview">{renderMdLite(noteText)}</pre>
+              ? <div className="ne-preview" dangerouslySetInnerHTML={{ __html: renderMdLite(noteText) }} />
               : <textarea className="ne-text" value={noteText} onChange={e => setNoteText(e.target.value)} />}
           </div>
         </div>

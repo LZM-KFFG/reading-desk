@@ -301,6 +301,8 @@ export class FoliateEngine implements Engine {
     // 恢复位置：优先用自有路径锚点精确恢复；文字模式留下的百分比锚点按比例跳；否则从开头
     onStage?.('恢复阅读位置…')
     const sp = startPosition?.type === 'cfi' ? (startPosition.value as any) : null
+    // 有些书签 / 旧存档只带了 CFI 字符串（没有路径锚点），也得能落到那个位置
+    const spCfi = typeof sp === 'string' ? sp : (typeof sp?.value === 'string' ? sp.value : '')
     const pct = startPosition?.type === 'text' ? Number((startPosition.value as any)?.percent) : NaN
     try {
       if (sp && typeof sp.index === 'number' && Array.isArray(sp.s)) {
@@ -313,7 +315,7 @@ export class FoliateEngine implements Engine {
         await withTimeout(view.init({}), 20000, '分页初始化')
         await withTimeout(Promise.resolve(view.goToFraction?.(Math.min(1, Math.max(0, pct / 100)))), 30000, '跳转阅读位置')
       } else {
-        await withTimeout(view.init({ lastLocation: sp && typeof sp === 'string' ? sp : undefined }), 20000, '分页初始化')
+        await withTimeout(view.init({ lastLocation: spCfi || undefined }), 20000, '分页初始化')
       }
     } catch (e) {
       throw friendlyOpenError(e)
@@ -329,6 +331,10 @@ export class FoliateEngine implements Engine {
         await view.renderer.goTo({ index: sp.index, anchor: (doc: Document) => decodeRange(doc, sp) ?? doc.createRange() })
       } else if (Number.isFinite(pct) && pct > 0) {
         await Promise.resolve(view.goToFraction?.(Math.min(1, Math.max(0, pct / 100))))
+      } else if (spCfi) {
+        // 刚才的 CFI 恢复：预热里翻了一页又回来，得把 lastLocation 再跳回去，
+        // 不然只带 CFI 的存档会被预热重置到开头
+        try { await view.goTo?.(spCfi) } catch { /* ignore */ }
       } else {
         await view.renderer.goTo({ index: 0, anchor: 0 })
       }
@@ -387,7 +393,11 @@ export class FoliateEngine implements Engine {
       })
       return
     }
-    if (anchor.type === 'cfi' && typeof v === 'string') await this.view?.goTo(v)
+    // 降级：只有 CFI 字符串（直接存的、或对象里只留了 value）
+    if (anchor.type === 'cfi') {
+      const cfi = typeof v === 'string' ? v : (typeof v?.value === 'string' ? v.value : '')
+      if (cfi) await this.view?.goTo(cfi)
+    }
   }
 
   async goToToc(node: TocNode) {
@@ -497,11 +507,27 @@ export class FoliateEngine implements Engine {
     try { this.view?.deselect?.() } catch { /* ignore */ }
   }
 
+  private lastLayoutKey = ''
+
   applySettings(s: ReadingSettings) {
     // 切换排版（分页 ↔ 滚动）后 iframe 会重建，之前测的「浏览器会不会链式滚动」不再作数
     if (this.settings && this.settings.flow !== s.flow) this.chainWorks = null
     this.settings = s
+    // 只要动了排版相关字段才重排；拉「亮度/对比度/护眼黄」只改容器滤镜，
+    // 走这里也会让整本书重排一次——拖动滑块时会一卡一卡地重排
+    const layoutKey = [s.flow, s.columns, s.maxWidth, s.fontSize, s.fontFamily, s.fontWeight,
+      s.lineHeight, s.paraGap, s.indent, s.theme, s.customBg, s.customFg].join('|')
+    const layoutChanged = layoutKey !== this.lastLayoutKey
+    this.lastLayoutKey = layoutKey
     const r = this.view?.renderer
+    if (!layoutChanged) {
+      const { bg } = colorOf(s)
+      if (this.container) {
+        this.container.style.background = bg
+        this.container.style.filter = filterOf(s)
+      }
+      return
+    }
     const { bg, fg } = colorOf(s)
     if (r) {
       r.setAttribute('flow', s.flow === 'scrolled' ? 'scrolled' : 'paginated')

@@ -7,6 +7,7 @@
 //   排版差一点，但任何内核都能显示。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { attachSwipe, SWIPE_PRESETS } from '../swipe'
+import { createWheelTurner } from '../wheel'
 
 const CHUNK = 40000          // 每次取多少字符（约 2 万字，手机内存友好）
 const NEAR_BOTTOM = 600      // 滚动模式：距底部多少像素开始续取
@@ -169,9 +170,14 @@ export default function TextReader({ bookId, startPercent = 0, paginated = false
       applyPage(next)
     }, [applyPage, fetchChunk, syncColumns])
 
-  // 分页模式：横滑翻屏 + 方向键
+  // 分页模式：横滑翻屏 + 方向键 + 鼠标滚轮
   useEffect(() => {
-    if (!paginated) return
+    if (!paginated) {
+      // 从分页切回滚动时，分页留下的内联样式还在：正文会带着平移偏移和多栏列宽
+      const inner = innerRef.current
+      if (inner) { inner.style.transform = ''; inner.style.columnWidth = '' }
+      return
+    }
     syncColumns()
     applyPage(pageRef.current)
     const off = attachSwipe(boxRef.current!, {
@@ -179,14 +185,32 @@ export default function TextReader({ bookId, startPercent = 0, paginated = false
       onNext: () => void turn(1),
       onPrev: () => void turn(-1),
     })
+    // 文字模式的正文是普通 DOM，滚轮能进来；分页下必须自己翻屏（原来只有滑动和方向键）
+    const turner = createWheelTurner({
+      isScrolled: () => false,
+      onNext: () => void turn(1),
+      onPrev: () => void turn(-1),
+      onScrollPx: () => {},
+    })
+    const box = boxRef.current!
+    const onWheel = (e: WheelEvent) => turner(e)
+    box.addEventListener('wheel', onWheel, { passive: true })
     const onKey = (e: KeyboardEvent) => {
+      // 在检索框 / 笔记输入框里按方向键是移动光标，不是翻页
+      const t = e.target as HTMLElement | null
+      if (t?.closest?.('input, textarea, select, [contenteditable="true"]')) return
       if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); void turn(1) }
       else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); void turn(-1) }
     }
     const onResize = () => { syncColumns(); applyPage(pageRef.current) }
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', onResize)
-    return () => { off(); window.removeEventListener('keydown', onKey); window.removeEventListener('resize', onResize) }
+    return () => {
+      off()
+      box.removeEventListener('wheel', onWheel)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onResize)
+    }
   }, [paginated, applyPage, syncColumns, turn])
 
   // 续取到新内容后重新测量，别停在第 0 页
