@@ -9,6 +9,7 @@ import { PdfEngine } from '../engines/pdfEngine'
 import CoachDrawer from '../components/CoachDrawer'
 import RangeRow from '../components/RangeRow'
 import { attachSwipe, SWIPE_PRESETS } from '../swipe'
+import { createWheelTurner } from '../wheel'
 import InkLayer from '../components/InkLayer'
 import TextReader from '../components/TextReader'
 import ChapterReader from '../components/ChapterReader'
@@ -368,19 +369,22 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
     return () => window.removeEventListener('keydown', f)
   }, [noteDraft, annPopup, clearSel])
 
-  // 滚轮翻页（节流，防止触控板惯性连翻）；滚动模式下交给原生滚动；iframe 内由引擎另行接管
-  const lastWheelRef = useRef(0)
+  // 滚轮翻页（统一判定：离散格一格一页、触控板累积+防惯性连翻）；滚动模式下交给滚动容器。
+  // 正文在 iframe 里的滚轮由引擎自己在内容文档上接管（见 foliateEngine 的 onDocWheel），
+  // 这里只处理落在热区 / 边条上的滚轮，两条路径共用同一套判定，手感才一致。
   useEffect(() => {
     const area = pageAreaRef.current
     if (!area) return
+    const turner = createWheelTurner({
+      isScrolled: () => settingsRef.current.flow === 'scrolled' && !!engineRef.current?.scrollByPx,
+      onNext: () => engineRef.current?.next(),
+      onPrev: () => engineRef.current?.prev(),
+      onScrollPx: px => engineRef.current?.scrollByPx?.(px),
+    })
     const onWheel = (e: WheelEvent) => {
-      if (settingsRef.current.flow === 'scrolled') return
-      const now = Date.now()
-      if (now - lastWheelRef.current < 350) return
-      if (Math.abs(e.deltaY) < 20 && Math.abs(e.deltaX) < 20) return
-      lastWheelRef.current = now
-      if (e.deltaY > 0 || e.deltaX > 0) engineRef.current?.next()
-      else engineRef.current?.prev()
+      const eng = engineRef.current
+      if (eng?.wheel) { eng.wheel(e); return }
+      turner(e)
     }
     area.addEventListener('wheel', onWheel, { passive: true })
     return () => area.removeEventListener('wheel', onWheel)
@@ -525,6 +529,8 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
   const bookmarks = annotations.filter(a => a.kind === 'bookmark')
   // 墨水屏上 15% 的热区太窄（容易点成翻页或点不中），至少 22%
   const tapZone = dev.eink ? Math.max(settings.tapZone, 22) : settings.tapZone
+  // 触屏用百分比热区；鼠标端收成固定窄条，别盖住正文
+  const zoneStyle = dev.touch ? { width: `${tapZone}%` } : { width: '44px' }
 
   // 划词/标注弹层定位：
   // - 窄屏返回 undefined，位置完全交给 CSS（贴底固定面板），避免右侧/底部选中时飞出屏幕
@@ -969,11 +975,17 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
               </div>
             </div>
           )}
-          {settings.flow !== 'scrolled' && !inkOn && !liteMode && (
+          {/* 翻页热区：
+              - 触屏：按「热区宽」取百分比（手指够得着）
+              - 鼠标：固定 44px 窄条 —— 22% 的热区在 1400px 宽屏上要吃掉 300px，
+                连正文边缘的字都点不动、选不了；鼠标用户本来就用滚轮和方向键
+              - 滚动连续模式：只有鼠标端还留着（点一下滚一屏，到章末自动进下一章）；
+                触屏端必须撤掉，否则 22% 宽的浮层会把上下滑动的滚动直接吃掉 */}
+          {(!dev.touch || settings.flow !== 'scrolled') && !inkOn && !liteMode && (
             <>
-              <div className="page-zone left" style={{ width: `${tapZone}%` }} title="上一页（滚轮 / ← 键）"
+              <div className="page-zone left" style={zoneStyle} title={settings.flow === 'scrolled' ? '向上滚一屏（滚轮 / ← 键）' : '上一页（滚轮 / ← 键）'}
                 onClick={e => { e.stopPropagation(); engineRef.current?.prev() }}>‹</div>
-              <div className="page-zone right" style={{ width: `${tapZone}%` }} title="下一页（滚轮 / → 键）"
+              <div className="page-zone right" style={zoneStyle} title={settings.flow === 'scrolled' ? '向下滚一屏（滚轮 / → 键）' : '下一页（滚轮 / → 键）'}
                 onClick={e => { e.stopPropagation(); engineRef.current?.next() }}>›</div>
             </>
           )}

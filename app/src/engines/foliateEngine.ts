@@ -9,6 +9,7 @@ import type { Annotation, TocNode, Anchor } from '../types'
 import type { Engine, EngineOpenOpts, RelocateInfo, SelectionInfo } from './types'
 import { THEMES, colorOf, filterOf, fontStack, type ReadingSettings } from '../settings'
 import { attachSwipe } from '../swipe'
+import { createWheelTurner } from '../wheel'
 
 interface PathAnchor {
   index: number
@@ -143,17 +144,22 @@ export class FoliateEngine implements Engine {
   private swipeOffs: (() => void)[] = []
   private turnQueue: (1 | -1)[] = []
   private draining = false
-  private lastWheel = 0
+  /** 滚动连续模式：同一拍内的滚轮位移先累积，避免一帧里多次 setTimeout 互相盖掉 */
+  private pendingPx = 0
+  private pendingTimer: number | undefined
+  /** 滚轮：分页模式翻页，滚动模式滚容器（判定见 wheel.ts） */
+  private wheelTurner = createWheelTurner({
+    isScrolled: () => this.settings?.flow === 'scrolled',
+    onNext: () => this.next(),
+    onPrev: () => this.prev(),
+    onScrollPx: px => this.scrollByPx(px),
+  })
   private onDocWheel = (e: WheelEvent) => {
-    // 内容 iframe 会吞掉滚轮事件，必须挂在内容文档上才能翻页
-    if (this.settings?.flow === 'scrolled') return // 滚动模式：滚轮交给原生滚动
-    const now = Date.now()
-    if (now - this.lastWheel < 350) return
-    if (Math.abs(e.deltaY) < 20 && Math.abs(e.deltaX) < 20) return
-    this.lastWheel = now
-    if (e.deltaY > 0 || e.deltaX > 0) this.next()
-    else this.prev()
+    // 内容 iframe 会吞掉滚轮事件，必须挂在内容文档上才能翻页 / 滚动
+    this.wheelTurner(e)
   }
+  /** 外层（正文热区之上）的滚轮也走同一套判定，避免两条路径两套手感 */
+  wheel(e: WheelEvent) { this.wheelTurner(e) }
 
   onRelocate(cb: (r: RelocateInfo) => void) { this.relocCbs.push(cb) }
   onSelect(cb: (s: SelectionInfo | null) => void) { this.selCbs.push(cb) }
@@ -382,6 +388,61 @@ export class FoliateEngine implements Engine {
     await this.view?.goToFraction?.(Math.min(Math.max(0, f), 1))
   }
 
+  /**
+   * 滚动连续模式：把滚轮位移交给分页容器。
+   *
+   * 分页容器的滚动节点在 foliate 的 closed shadow root 里，从外面拿不到，
+   * 只能借 `renderer.start`（当前滚动位置）/ `viewSize`（内容总高）算。
+   * 另外浏览器可能已经把 iframe 里的滚轮链到了外层滚动容器（Chrome/Edge 会），
+   * 也可能没链（Safari / 旧内核）——所以先让它自己滚，下一拍位置还是没动才手动兜底，
+   * 否则一次滚轮会滚两倍距离。
+   */
+  scrollByPx(px: number) {
+    const r: any = this.view?.renderer
+    if (!r) return
+    this.pendingPx += px
+    if (this.pendingTimer) return
+    const before = Math.abs(Number(r.start) || 0)
+    this.pendingTimer = setTimeout(() => {
+      const delta = this.pendingPx
+      this.pendingPx = 0
+      this.pendingTimer = undefined
+      const rr: any = this.view?.renderer
+      if (!rr) return
+      const now = Math.abs(Number(rr.start) || 0)
+      if (Math.abs(now - before) >= 1) {   // 浏览器已经把这批滚轮滚掉了
+        this.advanceIfAtEdge(delta, now)
+        return
+      }
+      const max = this.scrollMax()
+      const target = Math.min(max, Math.max(0, before + delta))
+      try { rr.containerPosition = target } catch { /* ignore */ }
+      this.advanceIfAtEdge(delta, target)
+    }, 0) as unknown as number
+  }
+
+  private scrollMax(): number {
+    const r: any = this.view?.renderer
+    if (!r) return 0
+    return Math.max(0, (Number(r.viewSize) || 0) - (Number(r.size) || 0))
+  }
+
+  /**
+   * 滚动连续模式的一个硬伤：本章滚到底以后就停住了，得自己去点目录才能换章。
+   * 滚到头还在往下滚，就把这一格交给「下一节」——读起来才是真正连续的。
+   */
+  private advanceIfAtEdge(px: number, pos: number) {
+    if (this.settings?.flow !== 'scrolled') return
+    const r: any = this.view?.renderer
+    if (!r) return
+    const viewSize = Number(r.viewSize) || 0
+    // 首屏还没排版时 viewSize 是 0，这时候「到底了」是假的，别一滚就跳章
+    if (viewSize <= 0 || !Number.isFinite(pos)) return
+    const max = this.scrollMax()
+    if (px > 0 && pos >= max - 2 && !r.atEnd) this.enqueueTurn(1)
+    else if (px < 0 && pos <= 2 && !r.atStart) this.enqueueTurn(-1)
+  }
+
   /** 全书检索：返回摘录 + CFI 锚点（结果同时以轮廓高亮画在正文里） */
   async search(query: string, cap = 40): Promise<{ excerpt: string; anchor: Anchor }[]> {
     const out: { excerpt: string; anchor: Anchor }[] = []
@@ -515,6 +576,9 @@ p {
 
   destroy() {
     this.turnQueue = []
+    clearTimeout(this.pendingTimer)
+    this.pendingTimer = undefined
+    this.pendingPx = 0
     for (const off of this.swipeOffs) off()
     this.swipeOffs = []
     try { this.view?.close?.() } catch { /* ignore */ }

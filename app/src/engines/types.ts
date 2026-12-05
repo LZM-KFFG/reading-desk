@@ -45,4 +45,8 @@ export interface Engine {
   removeHighlight(a: Annotation): void
   applySettings(s: ReadingSettings): void
   destroy(): void
+  /** 外层（正文热区之上）收到的滚轮交给引擎统一判定 */
+  wheel?(e: WheelEvent): void
+  /** 滚动连续模式：按像素滚动正文；不存在则该引擎不支持连续滚动 */
+  scrollByPx?(px: number): void
 }
