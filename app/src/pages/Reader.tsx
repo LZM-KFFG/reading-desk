@@ -549,15 +549,9 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
 
   const marks = annotations.filter(a => a.kind !== 'bookmark')
   const bookmarks = annotations.filter(a => a.kind === 'bookmark')
-  const tapZone = settings.tapZone
-  // 热区宽度：
-  //   墨水屏固定 72px —— 百分比在 6~7 寸屏上是 100px 以上，会把正文边缘的字盖死，
-  //     44px 又太窄（手指点不中），72px 是两端的折中；
-  //   普通触屏用百分比（手指够得着）；
-  //   鼠标端固定 44px 窄条（别盖住正文边缘，鼠标本来就用滚轮和方向键）。
-  const zoneStyle = dev.eink
-    ? { width: '72px' }   // 触屏契约的 min-width 也是 72px，写成一致免得对不上
-    : dev.touch ? { width: `${tapZone}%` } : { width: '44px' }
+  // 热区实体只在桌面端存在（触屏由 CSS 隐藏，翻页走点击坐标判定），
+  // 所以这里只需要一个鼠标端的窄条宽度。
+  const zoneStyle = { width: '44px' }
 
   // 轻量模式（分章 / 纯文字）没有排版引擎，翻页函数要由子组件挂进来
   const liteTurner = useRef<{ next: () => void; prev: () => void } | null>(null)
@@ -605,11 +599,12 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
     if (uiRef.current.busy) { toggleChrome(); return }
     if (
       typeof x === 'number' && typeof w === 'number' && w > 0
-      && dev.touch && !inkOnRef.current
+      && !inkOnRef.current
       && settingsRef.current.flow === 'paginated'
     ) {
-      // 判定区比看得见的箭头略宽——反正不遮挡任何东西，宁可让手指容易点中
-      const edge = dev.eink ? 84 : Math.max(48, Math.round(w * 0.12))
+      // 不按设备分流：判定区不遮挡任何东西，多点位置判断反而更稳
+      // （墨迹屏上 pointer: coarse / UA 都不可靠，靠它们决定「要不要翻页」会翻车）
+      const edge = dev.eink ? 84 : dev.touch ? Math.max(48, Math.round(w * 0.12)) : 56
       if (x <= edge) { zoneTurnRef.current.prev(); return }
       if (x >= w - edge) { zoneTurnRef.current.next(); return }
     }
@@ -818,18 +813,9 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
                   {dev.eink && ' · 已识别墨水屏'}
                   {dev.touch && ' · 触屏'}
                   {dev.pen && ' · 检测到手写笔'}。
-                  手机档位会隐藏顶栏、用底部工具条；墨水屏档位加大翻页热区并关闭全部动画。
-                  {dev.eink && ' 墨水屏的翻页热区固定 72px，下面的百分比不生效。'}
+                  手机档位会隐藏顶栏、用底部工具条；墨水屏档位关闭全部动画。
+                  分页模式下点正文最左 / 最右一条即可翻页（触屏墨迹屏同理）。
                 </p>
-                <div className="set-row">
-                  <span className="set-label">热区宽</span>
-                  <div className="seg">
-                    {[15, 22, 30].map(n => (
-                      <button key={n} className={settings.tapZone === n ? 'on' : ''}
-                        onClick={() => updateSettings({ tapZone: n })}>{n}%</button>
-                    ))}
-                  </div>
-                </div>
                 <div className="set-row">
                   <span className="set-label">滑动</span>
                   <div className="seg">

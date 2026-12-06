@@ -591,28 +591,26 @@ button { font: inherit; color: inherit; }
 .engine-host { position: absolute; inset: 0; }
 
 /* 点击翻页区：两侧边缘，悬停显示箭头 */
+/* 翻页热区：默认**完全不接事件、也看不见**。
+   触屏（手机 / 墨水屏）翻页靠 Reader 里的点击坐标判断，这块 DOM 只是给桌面端用的。
+   为什么要默认关掉：任何「挡住正文边缘的浮层」都会让那一条的字选不中、点不动，
+   而设备识别（pointer: coarse / UA）在墨水屏上并不可靠——上一版就是因为
+   data-touch 没置位，pointer-events: none 压根没生效，用户看到的还是那条盖住正文的带子。 */
 .page-zone {
   position: absolute; top: 0; bottom: 0; width: 11%;
   z-index: 5; display: flex; align-items: center; justify-content: center;
-  font-size: 34px; color: transparent; cursor: pointer; user-select: none;
-  transition: color .15s;
-  /* 关键：热区上的触摸不能被浏览器当成页面滚动。
-     manipulation / auto 会让浏览器在横滑时发 pointercancel，pointerup 收不到，
-     墨水屏上就表现为「点了/滑了都没反应」。别的按钮继续用 manipulation。 */
+  font-size: 34px; color: transparent; user-select: none;
+  pointer-events: none;
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
 }
-/* 触屏：热区只当箭头提示，点击全部穿透给正文。
-   只要它还在接事件，边缘那一条就会吃掉正文的选词、链接和横滑——
-   窄了不好点、宽了盖正文，这是个解决不了的两难，所以干脆不接事件，
-   翻页改由外层读点击坐标判断（见 Reader 的 handleTap）。 */
-html[data-touch="1"] .page-zone { pointer-events: none; cursor: default; }
 .page-zone.left { left: 0; }
 .page-zone.right { right: 0; }
 /* 悬停反馈只给「真有指针悬停」的设备。
    触屏上点一下会把 :hover 状态粘住（直到点别处才解除），
    于是侧边留下一条 18% 宽的 4% 灰竖条，手机上看着就是脏了一块。 */
 @media (hover: hover) and (pointer: fine) {
+  .page-zone { pointer-events: auto; cursor: pointer; }
   .page-zone:hover { color: var(--fg-dim); background: color-mix(in srgb, var(--fg) 4%, transparent); }
 }
 .page-zone:active { color: var(--acc); }
@@ -778,10 +776,9 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .chip:hover:not(.on) { border-color: var(--line); color: var(--fg); }
   .toc-item:hover, .mark-item:hover { background: none; }
   .toc-item:hover { color: var(--fg); }
-  /* 翻页热区常显箭头（原来只在 hover 时显示） */
-  .page-zone { color: var(--fg-dim); width: 18%; }
-  /* 双保险：部分内核的 hover 媒体查询不准，这里直接把粘住的背景压掉 */
-  .page-zone:hover { background: none; }
+  /* 触屏上热区彻底不存在：不接事件、不占视觉。
+     翻页由外层读点击坐标判断（Reader.handleTap），边缘那一条完全归正文。 */
+  .page-zone { display: none; }
   /* PDF 容器默认 touch-action: auto，横向拖动会被浏览器当成滚动手势并发出 pointercancel，
      滑动翻页就收不到 pointerup → 把横向手势让给翻页，纵向滚动与双指缩放保留 */
   .pdf-host { touch-action: pan-y pinch-zoom; }
@@ -1301,14 +1298,8 @@ html[data-eink="1"] .toc-item,
 html[data-eink="1"] .mark-item { padding: 13px 14px; }
 html[data-eink="1"] .tabs button { min-height: 50px; }
 html[data-eink="1"] .side-foot .btn.small { min-height: 40px; }
-/* 墨水屏：热区是翻页的主要入口，箭头必须常显。
-   默认 color: transparent 只在 :hover 显形，而墨水屏既没有 hover，
-   部分内核连 (hover: none) 媒体查询都不认 —— 箭头就永远看不见，读者根本不知道能点。 */
-html[data-eink="1"] .page-zone { font-size: 36px; color: #000; }
-html[data-eink="1"] .page-zone:active { background: #000; color: #fff; }
-/* 沉浸模式（收起工具栏）会把箭头藏起来，手机上是「少点视觉噪音」，
-   墨水屏上是「读者找不到翻页区」——这里强制保留 */
-html[data-eink="1"] .reader.no-chrome .page-zone { color: #000; }
+/* 墨水屏不画翻页热区：点边缘就翻页，画出来只是一条碍眼的东西 */
+html[data-eink="1"] .page-zone { display: none; }
 html[data-eink="1"] .rb-btn { min-height: 52px; }
 /* 进度线在灰阶屏上不能靠色相区分：改成描边轨道 + 实心填充 */
 html[data-eink="1"] .read-progress {
