@@ -10,6 +10,7 @@ import CoachDrawer from '../components/CoachDrawer'
 import RangeRow from '../components/RangeRow'
 import { attachSwipe, SWIPE_PRESETS } from '../swipe'
 import { createWheelTurner } from '../wheel'
+import { bindTapZone } from '../tapzone'
 import InkLayer from '../components/InkLayer'
 import TextReader from '../components/TextReader'
 import ChapterReader from '../components/ChapterReader'
@@ -548,10 +549,53 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
 
   const marks = annotations.filter(a => a.kind !== 'bookmark')
   const bookmarks = annotations.filter(a => a.kind === 'bookmark')
-  // 墨水屏上 15% 的热区太窄（容易点成翻页或点不中），至少 22%
-  const tapZone = dev.eink ? Math.max(settings.tapZone, 22) : settings.tapZone
-  // 触屏用百分比热区；鼠标端收成固定窄条，别盖住正文
-  const zoneStyle = dev.touch ? { width: `${tapZone}%` } : { width: '44px' }
+  const tapZone = settings.tapZone
+  // 热区宽度：
+  //   墨水屏固定 72px —— 百分比在 6~7 寸屏上是 100px 以上，会把正文边缘的字盖死，
+  //     44px 又太窄（手指点不中），72px 是两端的折中；
+  //   普通触屏用百分比（手指够得着）；
+  //   鼠标端固定 44px 窄条（别盖住正文边缘，鼠标本来就用滚轮和方向键）。
+  const zoneStyle = dev.eink
+    ? { width: '72px' }   // 触屏契约的 min-width 也是 72px，写成一致免得对不上
+    : dev.touch ? { width: `${tapZone}%` } : { width: '44px' }
+
+  // 轻量模式（分章 / 纯文字）没有排版引擎，翻页函数要由子组件挂进来
+  const liteTurner = useRef<{ next: () => void; prev: () => void } | null>(null)
+  const zoneLeftRef = useRef<HTMLDivElement>(null)
+  const zoneRightRef = useRef<HTMLDivElement>(null)
+  /** 热区回调固定引用最新的翻页入口，避免重复绑定 */
+  const zoneTurnRef = useRef({ next: () => {}, prev: () => {} })
+  zoneTurnRef.current = {
+    next: () => {
+      if (liteMode) liteTurner.current?.next()
+      else engineRef.current?.next()
+    },
+    prev: () => {
+      if (liteMode) liteTurner.current?.prev()
+      else engineRef.current?.prev()
+    },
+  }
+  const showZones = (!dev.touch || settings.flow !== 'scrolled') && !inkOn && !loading
+
+  // 热区手势：Pointer → Touch → Click 三档降级（见 tapzone.ts）。
+  // 只绑 onClick 在墨水屏上会「点了没反应」，这是翻不了页的主因。
+  useEffect(() => {
+    if (!showZones) return
+    const offs: (() => void)[] = []
+    const bind = (el: HTMLDivElement | null, dir: 1 | -1) => {
+      if (!el) return
+      offs.push(bindTapZone(el, {
+        clickDir: dir,
+        // 墨水屏手指更粗，滑动阈值跟着放宽，避免点一下就判成滑动
+        minX: dev.eink ? 56 : 44,
+        onPrev: () => zoneTurnRef.current.prev(),
+        onNext: () => zoneTurnRef.current.next(),
+      }))
+    }
+    bind(zoneLeftRef.current, -1)
+    bind(zoneRightRef.current, 1)
+    return () => offs.forEach(f => f())
+  }, [showZones, dev.eink])
 
   // 划词/标注弹层定位：
   // - 窄屏返回 undefined，位置完全交给 CSS（贴底固定面板），避免右侧/底部选中时飞出屏幕
@@ -755,6 +799,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
                   {dev.touch && ' · 触屏'}
                   {dev.pen && ' · 检测到手写笔'}。
                   手机档位会隐藏顶栏、用底部工具条；墨水屏档位加大翻页热区并关闭全部动画。
+                  {dev.eink && ' 墨水屏的翻页热区固定 72px，下面的百分比不生效。'}
                 </p>
                 <div className="set-row">
                   <span className="set-label">热区宽</span>
@@ -943,6 +988,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
             <ChapterReader
               bookId={bookId}
               settings={effSettings}
+              turnerRef={liteTurner}
               onProgress={p => {
                 setPercent(p)
                 clearTimeout(posTimer.current)
@@ -964,6 +1010,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
             <TextReader
               bookId={bookId}
               startPercent={liteStartPct}
+              turnerRef={liteTurner}
               paginated={effSettings.flow === 'paginated'}
               onPercent={p => {
                 setPercent(p)
@@ -1005,12 +1052,12 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
                 连正文边缘的字都点不动、选不了；鼠标用户本来就用滚轮和方向键
               - 滚动连续模式：只有鼠标端还留着（点一下滚一屏，到章末自动进下一章）；
                 触屏端必须撤掉，否则 22% 宽的浮层会把上下滑动的滚动直接吃掉 */}
-          {(!dev.touch || settings.flow !== 'scrolled') && !inkOn && !liteMode && (
+          {showZones && (
             <>
-              <div className="page-zone left" style={zoneStyle} title={settings.flow === 'scrolled' ? '向上滚一屏（滚轮 / ← 键）' : '上一页（滚轮 / ← 键）'}
-                onClick={e => { e.stopPropagation(); engineRef.current?.prev() }}>‹</div>
-              <div className="page-zone right" style={zoneStyle} title={settings.flow === 'scrolled' ? '向下滚一屏（滚轮 / → 键）' : '下一页（滚轮 / → 键）'}
-                onClick={e => { e.stopPropagation(); engineRef.current?.next() }}>›</div>
+              <div className="page-zone left" ref={zoneLeftRef} style={zoneStyle}
+                title={settings.flow === 'scrolled' ? '向上滚一屏' : '上一页'}>‹</div>
+              <div className="page-zone right" ref={zoneRightRef} style={zoneStyle}
+                title={settings.flow === 'scrolled' ? '向下滚一屏' : '下一页'}>›</div>
             </>
           )}
           {inkOn && book && !liteMode && (

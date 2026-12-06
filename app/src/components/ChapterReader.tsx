@@ -5,7 +5,7 @@
 //   1) EPUB 自带的 CSS 会污染整个页面（它会给 body/p/h1 定样式），iframe 天然隔离；
 //   2) 滚动、选中、相对定位都在独立文档里，行为和真实阅读器一致。
 // 代价：没有 foliate 那套 CFI 锚点，所以这个模式下不提供划线/批注（原版排版模式仍然有）。
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { colorOf, fontStack, type ReadingSettings } from '../settings'
 import { attachSwipe, SWIPE_PRESETS } from '../swipe'
 import { createWheelTurner } from '../wheel'
@@ -22,13 +22,18 @@ interface Props {
   onTap?: () => void
   /** 想回到原版排版（划线与批注只有那个模式有） */
   onExit?: () => void
+  /**
+   * 把翻页能力挂给外层：分页模式下外层的左右热区要能翻页，
+   * 而轻量模式的正文在 iframe 里、翻页逻辑在本组件内，外层拿不到。
+   */
+  turnerRef?: MutableRefObject<{ next: () => void; prev: () => void } | null>
 }
 
 interface ChapterMeta { i: number; title: string; size: number }
 
 const chapterKey = (bookId: string) => `rd-chapter:${bookId}`
 
-export default function ChapterReader({ bookId, settings, onReady, onProgress, onError, onTap, onExit }: Props) {
+export default function ChapterReader({ bookId, settings, onReady, onProgress, onError, onTap, onExit, turnerRef }: Props) {
   // 竖排（vertical-rl）的书转成横排显示：手机屏宽下竖排会把一页挤成一条
   const [vertical, setVertical] = useState(false)
   const verticalRef = useRef(vertical)
@@ -167,6 +172,18 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
     applyPage(el, target)
     setTimeout(report, 60)
   }
+
+  // 把翻页挂给外层热区：轻量模式没有排版引擎，外层点左/右热区只能走这里
+  const turnPageRef = useRef(turnPage)
+  turnPageRef.current = turnPage
+  useEffect(() => {
+    if (!turnerRef) return
+    turnerRef.current = {
+      next: () => turnPageRef.current(1),
+      prev: () => turnPageRef.current(-1),
+    }
+    return () => { turnerRef.current = null }
+  }, [turnerRef])
 
   // 桌面端方向键：分页模式翻页、滚动模式切章
   useEffect(() => {

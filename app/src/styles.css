@@ -596,6 +596,11 @@ button { font: inherit; color: inherit; }
   z-index: 5; display: flex; align-items: center; justify-content: center;
   font-size: 34px; color: transparent; cursor: pointer; user-select: none;
   transition: color .15s;
+  /* 关键：热区上的触摸不能被浏览器当成页面滚动。
+     manipulation / auto 会让浏览器在横滑时发 pointercancel，pointerup 收不到，
+     墨水屏上就表现为「点了/滑了都没反应」。别的按钮继续用 manipulation。 */
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
 }
 .page-zone.left { left: 0; }
 .page-zone.right { right: 0; }
@@ -660,6 +665,8 @@ button { font: inherit; color: inherit; }
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 7px 12px; background: var(--bg2); border-top: 1px solid var(--line);
   font-size: 12px; color: var(--fg-dim);
+  /* 轻量模式现在也渲染翻页热区（z-index 5），底栏必须压在上面，否则「上一章/下一章」被吃掉 */
+  position: relative; z-index: 7;
 }
 .chapter-btn {
   background: var(--bg3); border: 1px solid var(--line); color: var(--fg);
@@ -744,7 +751,9 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
 /* ---- 触屏（无悬停）：把「悬停才出现」的操作变成常驻 ---- */
 @media (hover: none) {
-  button, .chip, .toc-item, .mark-item, .page-zone, .cont, .book-body {
+  /* .page-zone 不在这里：它的 touch-action 必须是 none（见上面的规则），
+     用 manipulation 会让横滑被判成滚动、pointerup 被 pointercancel 吞掉 */
+  button, .chip, .toc-item, .mark-item, .cont, .book-body {
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
   }
@@ -1280,7 +1289,14 @@ html[data-eink="1"] .toc-item,
 html[data-eink="1"] .mark-item { padding: 13px 14px; }
 html[data-eink="1"] .tabs button { min-height: 50px; }
 html[data-eink="1"] .side-foot .btn.small { min-height: 40px; }
-html[data-eink="1"] .page-zone { font-size: 34px; }
+/* 墨水屏：热区是翻页的主要入口，箭头必须常显。
+   默认 color: transparent 只在 :hover 显形，而墨水屏既没有 hover，
+   部分内核连 (hover: none) 媒体查询都不认 —— 箭头就永远看不见，读者根本不知道能点。 */
+html[data-eink="1"] .page-zone { font-size: 36px; color: #000; }
+html[data-eink="1"] .page-zone:active { background: #000; color: #fff; }
+/* 沉浸模式（收起工具栏）会把箭头藏起来，手机上是「少点视觉噪音」，
+   墨水屏上是「读者找不到翻页区」——这里强制保留 */
+html[data-eink="1"] .reader.no-chrome .page-zone { color: #000; }
 html[data-eink="1"] .rb-btn { min-height: 52px; }
 /* 进度线在灰阶屏上不能靠色相区分：改成描边轨道 + 实心填充 */
 html[data-eink="1"] .read-progress {

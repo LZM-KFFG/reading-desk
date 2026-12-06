@@ -73,8 +73,12 @@ function detectEink(): boolean {
   try {
     if (window.matchMedia('(update: slow)').matches) return true
     if (window.matchMedia('(monochrome)').matches) return true
-    // 部分墨水屏浏览器（Kindle / 部分 Boox）两条都报 false：用 UA 兜底
-    return /Kindle|Kobo|eReader|Onyx|Boox|PocketBook|Likebook/i.test(navigator.userAgent)
+    // 部分墨水屏浏览器两条媒体查询都报 false：用 UA 兜底。
+    // 之前漏了掌阅（iReader / Ocean 系列），结果墨水屏被当成平板：
+    // 触摸被算成鼠标 → 热区只有 44px；布局也不进手机壳 → 翻页点不中。
+    // 加 i 标志：掌阅有些固件把 UA 写成 ireader / ocean 的小写形式
+    return /kindle|kobo|ereader|onyx|boox|pocketbook|likebook|ireader|ocean|hanvon|yiben|inkbook|yotaphone/i
+      .test(navigator.userAgent)
   } catch { return false }
 }
 
@@ -91,12 +95,31 @@ if (typeof window !== 'undefined') {
   } catch { /* ignore */ }
 }
 
+/**
+ * 是否触屏。
+ *
+ * `(pointer: coarse)` 只描述「主指针」。掌阅 / 部分定制 WebView 的老内核不实现这条
+ * 媒体查询，墨水屏于是被当成鼠标设备 —— 翻页热区收成 44px，手指点不中，
+ * 表现就是「分页模式翻不了页」。这里补三条兜底，并排除触屏笔记本
+ * （那类机器主指针是鼠标，热区一旦放到 20% 就会挡住正文边缘的选词）。
+ */
+function detectTouch(eink: boolean): boolean {
+  if (eink) return true   // 墨水屏阅读器没有鼠标，一律按触屏
+  try {
+    if (window.matchMedia('(pointer: coarse)').matches) return true
+    const fine = window.matchMedia('(pointer: fine)').matches
+    return !fine && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window)
+  } catch {
+    return navigator.maxTouchPoints > 0 || 'ontouchstart' in window
+  }
+}
+
 export function readProfile(): DeviceProfile {
   const w = typeof window === 'undefined' ? 1280 : window.innerWidth
   const h = typeof window === 'undefined' ? 900 : window.innerHeight
   const mode = queryOverride() ?? loadUiMode()
   const eink = mode === 'eink' || detectEink()
-  const touch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+  const touch = typeof window === 'undefined' ? false : detectTouch(eink)
 
   let layout: Layout = w < PHONE_MAX ? 'phone' : w < DESKTOP_MIN ? 'tablet' : 'desktop'
   if (mode === 'phone') layout = 'phone'

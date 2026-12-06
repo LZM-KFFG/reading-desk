@@ -5,7 +5,7 @@
 //   事件迟迟不来，分页初始化就永远等不到结果 → 用户只能看着「正在打开…」。
 //   正文其实服务端早已提取入库（检索用的那份全文），直接按块吐出来读，
 //   排版差一点，但任何内核都能显示。
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { attachSwipe, SWIPE_PRESETS } from '../swipe'
 import { createWheelTurner } from '../wheel'
 
@@ -25,9 +25,11 @@ interface Props {
   onTap?: () => void
   /** 用户想再试一次原版排版 */
   onRetryEngine?: () => void
+  /** 把翻页能力挂给外层热区（轻量模式没有排版引擎，外层拿不到 next/prev） */
+  turnerRef?: MutableRefObject<{ next: () => void; prev: () => void } | null>
 }
 
-export default function TextReader({ bookId, startPercent = 0, paginated = false, onPercent, onReady, onError, onTap, onRetryEngine }: Props) {
+export default function TextReader({ bookId, startPercent = 0, paginated = false, onPercent, onReady, onError, onTap, onRetryEngine, turnerRef }: Props) {
   const boxRef = useRef<HTMLDivElement>(null)
   const innerRef = useRef<HTMLDivElement>(null)
   const textRef = useRef('')        // 已加载的正文
@@ -169,6 +171,16 @@ export default function TextReader({ bookId, startPercent = 0, paginated = false
       }
       applyPage(next)
     }, [applyPage, fetchChunk, syncColumns])
+
+  // 把翻页挂给外层热区：轻量模式没有排版引擎，外层点左/右热区只能走这里
+  useEffect(() => {
+    if (!turnerRef) return
+    turnerRef.current = {
+      next: () => void turn(1),
+      prev: () => void turn(-1),
+    }
+    return () => { turnerRef.current = null }
+  }, [turnerRef, turn])
 
   // 分页模式：横滑翻屏 + 方向键 + 鼠标滚轮
   useEffect(() => {
