@@ -121,6 +121,9 @@ export const api = {
   moveScanFile: (fileName: string, folder: string) => post<{ ok: boolean }>('/api/scan/move', { fileName, folder }),
   removeBook: (id: string) => request<{ ok: boolean }>(`/api/books/${id}`, { method: 'DELETE' }),
   getBook: (id: string) => request<Book>(`/api/books/${id}`),
+  /** 服务端拆好的章节表（带 nav/NCX 里解析出的标题）：分章模式的目录就是它 */
+  chapters: (id: string) =>
+    request<{ total: number; chapters: { i: number; title: string; size: number }[] }>(`/api/books/${id}/chapters`),
   updateBook: (id: string, patch: { position?: Position; status?: string; title?: string; category_id?: string | null }) =>
     post<Book>(`/api/books/${id}`, patch, 'PATCH'),
   batchCategory: (ids: string[], categoryId: string | null) =>

@@ -83,6 +83,8 @@ export interface TocNode {
   href?: string
   page?: number
   depth: number
+  /** 分章模式下的章节序号（没有排版引擎时，目录改用服务端拆好的章节表） */
+  index?: number
 }
 
 export interface ScanItem {

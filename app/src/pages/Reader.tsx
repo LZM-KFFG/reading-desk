@@ -554,7 +554,23 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
   const zoneStyle = { width: '44px' }
 
   // 轻量模式（分章 / 纯文字）没有排版引擎，翻页函数要由子组件挂进来
-  const liteTurner = useRef<{ next: () => void; prev: () => void } | null>(null)
+  const liteTurner = useRef<{ next: () => void; prev: () => void; goToChapter?: (i: number) => void } | null>(null)
+
+  // 分章模式不初始化排版引擎，engine.toc 一直是空的 ——
+  // 侧栏目录改用服务端拆好的章节表（标题是它从 EPUB 的 nav / NCX 解析出来的，
+  // 和原版排版那份目录同源）。没有这步，墨水屏上「目录」永远是空的。
+  useEffect(() => {
+    if (liteMode === 'text') { setToc([]); return }
+    if (liteMode !== 'chapter') return
+    let alive = true
+    void api.chapters(bookId)
+      .then(r => {
+        if (!alive) return
+        setToc(r.chapters.map(c => ({ label: c.title, index: c.i, depth: 0 })))
+      })
+      .catch(() => { if (alive) setToc([]) })
+    return () => { alive = false }
+  }, [liteMode, bookId])
   const zoneLeftRef = useRef<HTMLDivElement>(null)
   const zoneRightRef = useRef<HTMLDivElement>(null)
   /** 热区回调固定引用最新的翻页入口，避免重复绑定 */
@@ -902,7 +918,12 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
           <div className="side-list">
             {tab === 'toc' && toc.map((t, i) => (
               <div key={i} className="toc-item" style={{ paddingLeft: 8 + t.depth * 14 }}
-                onClick={() => { setSideOpen(false); void engineRef.current?.goToToc(t) }}>
+                onClick={() => {
+                  setSideOpen(false)
+                  // 分章模式没有排版引擎，目录是服务端的章节表，直接跳章
+                  if (t.index != null && liteTurner.current?.goToChapter) { liteTurner.current.goToChapter(t.index); return }
+                  void engineRef.current?.goToToc(t)
+                }}>
                 {t.label || '(无标题)'}
               </div>
             ))}

@@ -27,7 +27,7 @@ interface Props {
    * 把翻页能力挂给外层：分页模式下外层的左右热区要能翻页，
    * 而轻量模式的正文在 iframe 里、翻页逻辑在本组件内，外层拿不到。
    */
-  turnerRef?: MutableRefObject<{ next: () => void; prev: () => void } | null>
+  turnerRef?: MutableRefObject<{ next: () => void; prev: () => void; goToChapter?: (i: number) => void } | null>
 }
 
 interface ChapterMeta { i: number; title: string; size: number }
@@ -146,8 +146,8 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
     onProgress?.(Math.min(100, Math.max(0, pct)), idxRef.current, total)
   }, [onProgress])
 
-  const go = (delta: number) => {
-    const next = Math.min(Math.max(0, idxRef.current + delta), Math.max(0, (totalRef.current || 1) - 1))
+  const goTo = (target: number) => {
+    const next = Math.min(Math.max(0, target), Math.max(0, (totalRef.current || 1) - 1))
     if (next === idxRef.current) return
     idxRef.current = next
     pendingRatio.current = 0   // 换章从头开始
@@ -157,6 +157,7 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
     const flow = flowEl(frame)
     if (flow) applyPage(flow, 0)
   }
+  const go = (delta: number) => goTo(idxRef.current + delta)
 
   /**
    * 分页模式：一次翻一屏（CSS 多栏 + 横向滚动）；
@@ -177,11 +178,14 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
   // 把翻页挂给外层热区：轻量模式没有排版引擎，外层点左/右热区只能走这里
   const turnPageRef = useRef(turnPage)
   turnPageRef.current = turnPage
+  const goToRef = useRef(goTo)
+  goToRef.current = goTo
   useEffect(() => {
     if (!turnerRef) return
     turnerRef.current = {
       next: () => turnPageRef.current(1),
       prev: () => turnPageRef.current(-1),
+      goToChapter: (i: number) => goToRef.current(i),
     }
     return () => { turnerRef.current = null }
   }, [turnerRef])
