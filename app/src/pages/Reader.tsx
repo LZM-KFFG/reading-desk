@@ -130,8 +130,9 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
     phone,
     busy: !!(sel || annPopup || noteDraft || editNoteFile || mmZoom || sheet || showSettings || sideOpen || coachOpen),
   }
-  // 轻点正文切换工具栏：引擎（foliate/pdf）和分章/文字模式都要用，统一放这里
-  const toggleChromeRef = useRef<() => void>(() => {})
+  // 轻点正文：引擎（foliate/pdf）和分章/文字模式都要用，统一放这里。
+  // 带坐标——触屏上左右边缘要翻页，不再靠一层挡在正文前面的热区。
+  const handleTapRef = useRef<(x?: number, w?: number) => void>(() => {})
 
   /**
    * 平板 / 宽窗口的跨页双栏：正文区够宽才排两栏（每栏 ≈ 30–40 字），
@@ -270,7 +271,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
         engine.onError(msg => setError(msg))
         // 手机：轻点正文空白 = 呼出 / 收起工具栏；有面板开着时先关面板
         // （手机上没有桌面那种「点外面关掉」的出口，正文是最顺手的关闭手势）
-        engine.onTap?.(() => toggleChromeRef.current())
+        engine.onTap?.((x, w) => handleTapRef.current(x, w))
         await engine.open({
           container: containerRef.current!,
           url: api.fileUrl(b),
@@ -339,7 +340,6 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
     if (!uiRef.current.phone) return
     setChrome(v => !v)
   }, [clearSel])
-  toggleChromeRef.current = toggleChrome
 
   // 弹窗（选词菜单 / 标注编辑）打开时：点击外部、滚轮、滚动任意一处即关闭。
   // 注意用 capture 阶段监听 window——正文在 iframe 外层的点击/滚动也要能收到。
@@ -596,6 +596,26 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
     bind(zoneRightRef.current, 1)
     return () => offs.forEach(f => f())
   }, [showZones, dev.eink])
+
+  // 轻点正文的坐标判定：触屏分页模式下左右边缘 = 翻页。
+  // 用坐标而不是覆盖层，是为了让这两条边不再挡住正文的选词、链接和滑动手势——
+  // 覆盖层只要存在，就一定会把边缘的文字「吃掉」，宽一点更严重。
+  const handleTap = useCallback((x?: number, w?: number) => {
+    // 有面板开着：先全收（原逻辑，不翻页）
+    if (uiRef.current.busy) { toggleChrome(); return }
+    if (
+      typeof x === 'number' && typeof w === 'number' && w > 0
+      && dev.touch && !inkOnRef.current
+      && settingsRef.current.flow === 'paginated'
+    ) {
+      // 判定区比看得见的箭头略宽——反正不遮挡任何东西，宁可让手指容易点中
+      const edge = dev.eink ? 84 : Math.max(48, Math.round(w * 0.12))
+      if (x <= edge) { zoneTurnRef.current.prev(); return }
+      if (x >= w - edge) { zoneTurnRef.current.next(); return }
+    }
+    toggleChrome()
+  }, [dev.touch, dev.eink, toggleChrome])
+  handleTapRef.current = handleTap
 
   // 划词/标注弹层定位：
   // - 窄屏返回 undefined，位置完全交给 CSS（贴底固定面板），避免右侧/底部选中时飞出屏幕
@@ -999,7 +1019,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
                 }, 800) as unknown as number
               }}
               onReady={() => setLoading(false)}
-              onTap={() => toggleChromeRef.current()}
+              onTap={(x, w) => handleTapRef.current(x, w)}
               // 轻量模式随时能回到原版排版（划线与批注只在这个模式里）
               onExit={() => { useLite(null); setError(''); setReloadKey(k => k + 1) }}
               // 分章失败（不是 EPUB、解包出错）就退到纯文字，别让用户卡在错误页
@@ -1022,7 +1042,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
                 }, 800) as unknown as number
               }}
               onReady={() => setLoading(false)}
-              onTap={() => toggleChromeRef.current()}
+              onTap={(x, w) => handleTapRef.current(x, w)}
               onError={msg => { setError(msg) }}
               onRetryEngine={() => { useLite(null); setError(''); setReloadKey(k => k + 1) }}
             />

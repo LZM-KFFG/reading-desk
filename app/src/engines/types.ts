@@ -39,7 +39,8 @@ export interface Engine {
   onSelect(cb: (s: SelectionInfo | null) => void): void
   onAnnotationClick(cb: (a: Annotation, rect: DOMRect) => void): void
   /** 正文空白处「轻点」回调（无选区、非链接）：手机端用来呼出/收起工具栏 */
-  onTap?(cb: () => void): void
+  /** 正文轻点。带坐标和内容宽度：外层要用它判断「点的是不是左右边缘」 */
+  onTap?(cb: (x: number, width: number) => void): void
   onError(cb: (msg: string) => void): void
   addHighlight(a: Annotation): void
   removeHighlight(a: Annotation): void

@@ -44,13 +44,17 @@ export class PdfEngine implements Engine {
   private relocCbs: ((r: RelocateInfo) => void)[] = []
   private selCbs: ((s: SelectionInfo) => void)[] = []
   private annCbs: ((a: Annotation, rect: DOMRect) => void)[] = []
-  private tapCbs: (() => void)[] = []
+  private tapCbs: ((x: number, width: number) => void)[] = []
   private onContainerClick = (e: MouseEvent) => {
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed && sel.rangeCount) return   // 刚划完词
     const t = e.target as HTMLElement | null
     if (t?.closest?.('a[href]')) return
-    for (const cb of this.tapCbs) cb()
+    // 坐标换成「相对内容区左上角」，外层据此判断有没有点中左右边缘
+    const rect = this.container?.getBoundingClientRect()
+    const w = this.container?.clientWidth ?? 0
+    const x = e.clientX - (rect?.left ?? 0)
+    for (const cb of this.tapCbs) cb(x, w)
   }
   private errCbs: ((msg: string) => void)[] = []
   private rendering = false
@@ -66,7 +70,7 @@ export class PdfEngine implements Engine {
   onRelocate(cb: (r: RelocateInfo) => void) { this.relocCbs.push(cb) }
   onSelect(cb: (s: SelectionInfo) => void) { this.selCbs.push(cb) }
   onAnnotationClick(cb: (a: Annotation, rect: DOMRect) => void) { this.annCbs.push(cb) }
-  onTap(cb: () => void) { this.tapCbs.push(cb) }
+  onTap(cb: (x: number, width: number) => void) { this.tapCbs.push(cb) }
   onError(cb: (msg: string) => void) { this.errCbs.push(cb) }
 
   async open({ container, url, startPosition, annotations, onStage }: EngineOpenOpts) {

@@ -13,6 +13,91 @@
 // 另外热区必须配 CSS `touch-action: none`，否则浏览器会把横滑当成页面滚动，
 // 发一个 pointercancel 把 pointerup 吞掉。
 
+/**
+ * 正文轻点（不是划词、不是点链接、不是长按）。
+ *
+ * 和 bindTapZone 一样按 Pointer → Touch → Click 降级：墨水屏上只绑 click 会因为
+ * 延迟或者「首次触摸只当 hover」而收不到，轻点正文和点边缘翻页就都失效。
+ * 回调把点击坐标和内容宽度一起交出去，外层据此判断「点的是不是左右边缘」——
+ * 这样触屏上就不需要一层挡在正文前面的热区了。
+ */
+export function bindContentTap(
+  doc: Document,
+  onTap: (x: number, width: number) => void,
+  widthOf?: () => number,
+): () => void {
+  let x0 = 0
+  let y0 = 0
+  let t0 = 0
+  const width = () => widthOf?.() ?? doc.defaultView?.innerWidth ?? doc.documentElement?.clientWidth ?? 0
+
+  /**
+   * iframe 内的 clientX 不等于屏幕坐标。
+   * foliate 的分页器把「所有列」排成一张大画布（实测 11309px），再把 iframe 整个平移，
+   * 于是点屏幕左边 24px 处，iframe 里报的是 7000 多。换算回来必须加上 frameElement 的左偏移。
+   * 主文档（frameElement 为 null）原样返回。
+   */
+  const toViewportX = (x: number) => {
+    const fe = (doc.defaultView?.frameElement ?? null) as HTMLElement | null
+    if (!fe) return x
+    try { return x + fe.getBoundingClientRect().left } catch { return x }
+  }
+
+  const begin = (x: number, y: number) => { x0 = x; y0 = y; t0 = Date.now() }
+  const end = (x: number, y: number, target: EventTarget | null) => {
+    if (!t0) return
+    const dt = Date.now() - t0
+    t0 = 0
+    const el = target as HTMLElement | null
+    if (el?.closest?.('a[href], button, .ne-preview')) return
+    if (dt > 600) return
+    if (Math.abs(x - x0) > 14 || Math.abs(y - y0) > 14) return
+    const sel = doc.getSelection?.()
+    if (sel && !sel.isCollapsed && String(sel).trim()) return   // 刚划完词
+    onTap(toViewportX(x), width())
+  }
+
+  // 事件源二选一，避免一次触摸派发两遍（touch → 合成 pointer）
+  const hasPointer = typeof (window as any).PointerEvent === 'function'
+  const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0
+
+  if (hasPointer) {
+    const onDown = (e: PointerEvent) => begin(e.clientX, e.clientY)
+    const onUp = (e: PointerEvent) => end(e.clientX, e.clientY, e.target)
+    doc.addEventListener('pointerdown', onDown as EventListener, { passive: true, capture: true })
+    doc.addEventListener('pointerup', onUp as EventListener, { passive: true, capture: true })
+    return () => {
+      doc.removeEventListener('pointerdown', onDown as EventListener, true)
+      doc.removeEventListener('pointerup', onUp as EventListener, true)
+    }
+  }
+  if (hasTouch) {
+    const onStart = (e: TouchEvent) => {
+      const t = e.touches[0]
+      if (t) begin(t.clientX, t.clientY)
+    }
+    const onEnd = (e: TouchEvent) => {
+      const t = e.changedTouches[0]
+      if (t) end(t.clientX, t.clientY, e.target)
+    }
+    doc.addEventListener('touchstart', onStart as EventListener, { passive: true, capture: true })
+    doc.addEventListener('touchend', onEnd as EventListener, { passive: true, capture: true })
+    return () => {
+      doc.removeEventListener('touchstart', onStart as EventListener, true)
+      doc.removeEventListener('touchend', onEnd as EventListener, true)
+    }
+  }
+  const onClick = (e: MouseEvent) => {
+    const el = e.target as HTMLElement | null
+    if (el?.closest?.('a[href], button, .ne-preview')) return
+    const sel = doc.getSelection?.()
+    if (sel && !sel.isCollapsed && String(sel).trim()) return
+    onTap(toViewportX(e.clientX), width())
+  }
+  doc.addEventListener('click', onClick, true)
+  return () => doc.removeEventListener('click', onClick, true)
+}
+
 export interface TapZoneOptions {
   /** 点击（没有明显滑动）时朝哪边翻：左侧热区 -1，右侧热区 +1 */
   clickDir: 1 | -1

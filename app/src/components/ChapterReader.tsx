@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { colorOf, fontStack, type ReadingSettings } from '../settings'
 import { attachSwipe, SWIPE_PRESETS } from '../swipe'
 import { createWheelTurner } from '../wheel'
+import { bindContentTap } from '../tapzone'
 
 interface Props {
   bookId: string
@@ -18,8 +19,8 @@ interface Props {
   /** 阅读位置百分比（0-100），用于进度条与存档 */
   onProgress?: (pct: number, chapterIndex: number, total: number) => void
   onError?: (msg: string) => void
-  /** 轻点正文（非链接、非拖拽）时回调：手机端用来呼出/收起工具栏 */
-  onTap?: () => void
+  /** 轻点正文（非链接、非拖拽）时回调：带坐标，外层用来判断是否点在左右边缘 */
+  onTap?: (x: number, width: number) => void
   /** 想回到原版排版（划线与批注只有那个模式有） */
   onExit?: () => void
   /**
@@ -225,7 +226,12 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
               onNext: () => turnPage(1),
               onPrev: () => turnPage(-1),
             })
-            bindTap(frame.contentDocument, () => onTapRef.current?.())
+            // 宽度取 iframe 元素本身：内容文档的布局视口在多栏模式下会被撑到内容总宽
+            bindContentTap(
+              frame.contentDocument,
+              (x, w) => onTapRef.current?.(x, w),
+              () => frame.clientWidth || 0,
+            )
             // 分页模式下的滚轮翻页（正文在 iframe 里，外层的滚轮根本进不来，
             // 之前这里只有滚动模式的边界判定，分页下滚轮是死的）
             const turner = createWheelTurner({
@@ -278,22 +284,6 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
       </div>
     </div>
   )
-}
-
-/** 正文轻点（非链接、非拖拽、非长按）→ 回调。用于呼出/收起工具栏。
- *  正文在 iframe 里，事件不会冒泡到外层，必须绑在内容文档上。 */
-function bindTap(doc: Document, onTap: () => void) {
-  let x0 = 0
-  let y0 = 0
-  let t0 = 0
-  doc.addEventListener('pointerdown', e => { x0 = e.clientX; y0 = e.clientY; t0 = Date.now() }, { passive: true, capture: true })
-  doc.addEventListener('click', e => {
-    const t = e.target as HTMLElement | null
-    if (t?.closest?.('a[href], button')) return
-    if (Date.now() - t0 > 600) return
-    if (Math.abs(e.clientX - x0) > 14 || Math.abs(e.clientY - y0) > 14) return
-    onTap()
-  }, true)
 }
 
 /** 分页模式下的翻页容器（不存在就是滚动模式）。

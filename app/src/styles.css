@@ -602,6 +602,11 @@ button { font: inherit; color: inherit; }
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
 }
+/* 触屏：热区只当箭头提示，点击全部穿透给正文。
+   只要它还在接事件，边缘那一条就会吃掉正文的选词、链接和横滑——
+   窄了不好点、宽了盖正文，这是个解决不了的两难，所以干脆不接事件，
+   翻页改由外层读点击坐标判断（见 Reader 的 handleTap）。 */
+html[data-touch="1"] .page-zone { pointer-events: none; cursor: default; }
 .page-zone.left { left: 0; }
 .page-zone.right { right: 0; }
 /* 悬停反馈只给「真有指针悬停」的设备。

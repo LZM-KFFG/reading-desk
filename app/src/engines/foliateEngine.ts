@@ -10,6 +10,7 @@ import type { Engine, EngineOpenOpts, RelocateInfo, SelectionInfo } from './type
 import { THEMES, colorOf, filterOf, fontStack, type ReadingSettings } from '../settings'
 import { attachSwipe } from '../swipe'
 import { createWheelTurner } from '../wheel'
+import { bindContentTap } from '../tapzone'
 
 interface PathAnchor {
   index: number
@@ -126,15 +127,7 @@ export class FoliateEngine implements Engine {
   private relocCbs: ((r: RelocateInfo) => void)[] = []
   private selCbs: ((s: SelectionInfo | null) => void)[] = []
   private annCbs: ((a: Annotation, rect: DOMRect) => void)[] = []
-  private tapCbs: (() => void)[] = []
-  private onDocClick = (e: MouseEvent) => {
-    const doc = (e.currentTarget as Document)
-    const sel = doc.getSelection?.()
-    if (sel && !sel.isCollapsed && sel.rangeCount) return   // 刚划完词，别当作轻点
-    const t = e.target as HTMLElement | null
-    if (t?.closest?.('a[href], area[href]')) return          // 链接自己会跳
-    for (const cb of this.tapCbs) cb()
-  }
+  private tapCbs: ((x: number, width: number) => void)[] = []
   private keyHandler = (e: KeyboardEvent) => {
     if (e.key === 'ArrowLeft') { e.preventDefault(); this.prev() }
     else if (e.key === 'ArrowRight') { e.preventDefault(); this.next() }
@@ -179,7 +172,7 @@ export class FoliateEngine implements Engine {
     for (const cb of this.selCbs) cb(null)
   }
   onAnnotationClick(cb: (a: Annotation, rect: DOMRect) => void) { this.annCbs.push(cb) }
-  onTap(cb: () => void) { this.tapCbs.push(cb) }
+  onTap(cb: (x: number, width: number) => void) { this.tapCbs.push(cb) }
   onError(_cb: (msg: string) => void) { /* foliate 错误经 Reader 的 open try/catch 捕获 */ }
 
   async open({ container, url, startPosition, annotations, onStage }: EngineOpenOpts) {
@@ -250,7 +243,15 @@ export class FoliateEngine implements Engine {
       doc.addEventListener('keydown', this.keyHandler)
       doc.addEventListener('pointerup', () => setTimeout(() => this.captureSelection(), 0))
       doc.addEventListener('wheel', this.onDocWheel, { passive: true })
-      doc.addEventListener('click', this.onDocClick, true)   // capture：先于 paginator 自己的点击处理
+      // 轻点：按 Pointer → Touch → Click 降级（墨水屏上 click 有延迟甚至不派发）。
+      // 只把坐标交出去，翻不翻页由外层按位置判断——触屏不再需要挡在正文前的热区。
+      // 宽度必须取容器宽度。foliate 的内容 iframe 布局视口是「所有列排在一起」的宽度
+      // （实测 1.1 万 px），拿 doc.defaultView.innerWidth 当宽度，边缘判断永远不成立。
+      bindContentTap(
+        doc,
+        (x, w) => { for (const cb of this.tapCbs) cb(x, w) },
+        () => this.container?.clientWidth ?? 0,
+      )
       // iframe 内事件不会冒泡到外层：点击空白使选区塌陷、或滚动正文时，主动通知外层关掉划词弹层
       doc.addEventListener('pointerdown', () => setTimeout(() => {
         const s = doc.getSelection?.()

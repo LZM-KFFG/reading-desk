@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { attachSwipe, SWIPE_PRESETS } from '../swipe'
 import { createWheelTurner } from '../wheel'
+import { bindContentTap } from '../tapzone'
 
 const CHUNK = 40000          // 每次取多少字符（约 2 万字，手机内存友好）
 const NEAR_BOTTOM = 600      // 滚动模式：距底部多少像素开始续取
@@ -21,8 +22,8 @@ interface Props {
   onPercent?: (pct: number) => void
   onReady?: () => void
   onError?: (msg: string) => void
-  /** 轻点正文时回调：手机端用来呼出/收起工具栏 */
-  onTap?: () => void
+  /** 轻点正文时回调：带坐标，外层用来判断是否点在左右边缘 */
+  onTap?: (x: number, width: number) => void
   /** 用户想再试一次原版排版 */
   onRetryEngine?: () => void
   /** 把翻页能力挂给外层热区（轻量模式没有排版引擎，外层拿不到 next/prev） */
@@ -182,6 +183,23 @@ export default function TextReader({ bookId, startPercent = 0, paginated = false
     return () => { turnerRef.current = null }
   }, [turnerRef, turn])
 
+  // 轻点正文：带坐标交给外层（触屏时左右边缘 = 翻页，其余位置 = 呼出工具栏）。
+  // 走 bindContentTap 而不是 JSX 的 onClick：墨水屏上 click 有延迟、甚至不派发。
+  const onTapRef = useRef(onTap)
+  onTapRef.current = onTap
+  useEffect(() => {
+    return bindContentTap(
+      document,
+      (x, w) => {
+        const box = boxRef.current
+        // 坐标换成「相对正文左上角」：宽屏下正文不在 x=0，得减掉偏移
+        const left = box?.getBoundingClientRect().left ?? 0
+        onTapRef.current?.(x - left, w)
+      },
+      () => boxRef.current?.clientWidth ?? window.innerWidth,
+    )
+  }, [])
+
   // 分页模式：横滑翻屏 + 方向键 + 鼠标滚轮
   useEffect(() => {
     if (!paginated) {
@@ -235,14 +253,7 @@ export default function TextReader({ bookId, startPercent = 0, paginated = false
   }, [text, paginated])
 
   return (
-    <div className={`text-reader${paginated ? ' paged' : ''}`} ref={boxRef} onScroll={onScroll} onClick={e => {
-      // 只认真正的轻点：拖选/长按/点按钮都不触发工具栏
-      const t = e.target as HTMLElement | null
-      if (t?.closest?.('button, a')) return
-      const sel = window.getSelection()
-      if (sel && !sel.isCollapsed && sel.rangeCount) return
-      onTap?.()
-    }}>
+    <div className={`text-reader${paginated ? ' paged' : ''}`} ref={boxRef} onScroll={onScroll}>
       <div className="text-reader-inner" ref={innerRef}>
         {err && <div className="text-reader-err">{err}</div>}
         {!text && !err && <div className="text-reader-tip">正在取正文…</div>}
