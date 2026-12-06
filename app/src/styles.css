@@ -604,7 +604,12 @@ button { font: inherit; color: inherit; }
 }
 .page-zone.left { left: 0; }
 .page-zone.right { right: 0; }
-.page-zone:hover { color: var(--fg-dim); background: color-mix(in srgb, var(--fg) 4%, transparent); }
+/* 悬停反馈只给「真有指针悬停」的设备。
+   触屏上点一下会把 :hover 状态粘住（直到点别处才解除），
+   于是侧边留下一条 18% 宽的 4% 灰竖条，手机上看着就是脏了一块。 */
+@media (hover: hover) and (pointer: fine) {
+  .page-zone:hover { color: var(--fg-dim); background: color-mix(in srgb, var(--fg) 4%, transparent); }
+}
 .page-zone:active { color: var(--acc); }
 .loading {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -770,6 +775,8 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .toc-item:hover { color: var(--fg); }
   /* 翻页热区常显箭头（原来只在 hover 时显示） */
   .page-zone { color: var(--fg-dim); width: 18%; }
+  /* 双保险：部分内核的 hover 媒体查询不准，这里直接把粘住的背景压掉 */
+  .page-zone:hover { background: none; }
   /* PDF 容器默认 touch-action: auto，横向拖动会被浏览器当成滚动手势并发出 pointercancel，
      滑动翻页就收不到 pointerup → 把横向手势让给翻页，纵向滚动与双指缩放保留 */
   .pdf-host { touch-action: pan-y pinch-zoom; }
