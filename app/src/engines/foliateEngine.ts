@@ -552,6 +552,16 @@ p {
   margin: ${s.paraGap}em 0 !important;
   ${s.indent ? 'text-indent: 2em !important;' : ''}
   text-align: justify;
+}
+/* 图片必须同时限宽和重置高度。
+   很多 EPUB 给 <img> 写死了 height="2200"，只限 max-width 时高度还是 2200px，
+   在 748px 高的页面上会被算成 3 页；folioate 节内翻页用的是 rAF 动画 + 锁，
+   墨水屏上 rAF 一被节流，锁就永远解不开 —— 表现就是「翻到图片页彻底卡死」。 */
+img, svg, video {
+  max-width: 100% !important;
+  max-height: 100% !important;
+  height: auto !important;
+  object-fit: contain;
 }`)
       } catch { /* 部分格式不支持注入样式 */ }
     }
@@ -589,19 +599,45 @@ p {
     const r: any = this.view?.renderer
     if (!r) return ''
     const sec = r.getContents?.()[0]?.index
-    return `${sec ?? 'x'}:${r.page}`
+    // 用实际滚动位置判重：直接写 containerPosition 时 page getter 不一定跟着变
+    return `${sec ?? 'x'}:${Math.round(Math.abs(Number(r.start) || 0))}`
   }
 
   /**
-   * 翻页方向：**必须用 view.next()/prev()，不能用 goRight()/goLeft()**。
-   * foliate 的 goRight 是按 `book.dir` 取反的（rtl 书里「往右」= 上一页），
-   * 而中文 EPUB 里 page-progression-direction 被误标成 rtl 的一抓一把——
-   * 这种书内容其实是横排 ltr，走 goRight 就会出现「往下滚反而往回到上一页」。
-   * next/prev 是方向无关的语义，交给 renderer 自己按实际排版决定。
+   * 翻页。
+   *
+   * 这里有一个 foliate 的坑，必须绕：
+   *   ① renderer 的 `viewSize` 在换节时不重算 —— 从封面（被排成 3 列）换到图片页，
+   *      `viewSize` 还是 3 列宽，`pages` 就永远是 3；
+   *   ② `next()` 内部走 `#scrollToPage`，那是 rAF 动画 + `#locked` 互斥。
+   *      墨水屏 / 页面不可见时 rAF 被节流，动画不结束，`#locked` 永远为 true，
+   *      之后 next / prev / goTo 全被挡 —— 这就是「翻到某一页彻底卡死」的成因。
+   *
+   * 所以：**一屏就装得下的短页（图片页、扉页、版权页）不交给 next**，
+   * 直接 `goTo` 换节（goTo 不带动画，没进过锁就能用）。正常的多页章节仍用 next，
+   * 方向和分页都交给 foliate，行为跟以前一致。
    */
   private async turnPage(dir: 1 | -1) {
     const v = this.view
-    if (!v) return
+    const r: any = v?.renderer
+    if (!v || !r) return
+
+    const c = r.getContents?.()[0]
+    const doc: Document | undefined = c?.doc
+    if (!doc) {
+      if (dir > 0) await (v.next ? v.next() : v.goRight?.())
+      else await (v.prev ? v.prev() : v.goLeft?.())
+      return
+    }
+
+    const pageH = doc.documentElement?.clientHeight || 0
+    const bodyH = doc.body?.scrollHeight || 0
+    // 内容一屏装得下 → 本节只有一页，直接换节
+    if (pageH > 0 && bodyH > 0 && bodyH <= pageH + 4) {
+      try { await r.goTo({ index: (Number(c?.index) || 0) + dir, anchor: 0 }) } catch { /* ignore */ }
+      return
+    }
+
     if (dir > 0) await (v.next ? v.next() : v.goRight?.())
     else await (v.prev ? v.prev() : v.goLeft?.())
   }
