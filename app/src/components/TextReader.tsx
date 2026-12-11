@@ -22,8 +22,8 @@ interface Props {
   onPercent?: (pct: number) => void
   onReady?: () => void
   onError?: (msg: string) => void
-  /** 轻点正文时回调：带坐标，外层用来判断是否点在左右边缘 */
-  onTap?: (x: number, width: number) => void
+  /** 轻点正文时回调：带坐标与「是否点中链接」 */
+  onTap?: (x: number, width: number, isLink: boolean) => void
   /** 用户想再试一次原版排版 */
   onRetryEngine?: () => void
   /** 把翻页能力挂给外层热区（轻量模式没有排版引擎，外层拿不到 next/prev） */
@@ -190,11 +190,11 @@ export default function TextReader({ bookId, startPercent = 0, paginated = false
   useEffect(() => {
     return bindContentTap(
       document,
-      (x, w) => {
+      (x, w, isLink) => {
         const box = boxRef.current
         // 坐标换成「相对正文左上角」：宽屏下正文不在 x=0，得减掉偏移
         const left = box?.getBoundingClientRect().left ?? 0
-        onTapRef.current?.(x - left, w)
+        onTapRef.current?.(x - left, w, isLink)
       },
       () => boxRef.current?.clientWidth ?? window.innerWidth,
     )

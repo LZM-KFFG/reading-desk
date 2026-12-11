@@ -19,8 +19,8 @@ interface Props {
   /** 阅读位置百分比（0-100），用于进度条与存档 */
   onProgress?: (pct: number, chapterIndex: number, total: number) => void
   onError?: (msg: string) => void
-  /** 轻点正文（非链接、非拖拽）时回调：带坐标，外层用来判断是否点在左右边缘 */
-  onTap?: (x: number, width: number) => void
+  /** 轻点正文时回调：带坐标与「是否点中链接」，外层用来判断是不是点在左右边缘 */
+  onTap?: (x: number, width: number, isLink: boolean) => void
   /** 想回到原版排版（划线与批注只有那个模式有） */
   onExit?: () => void
   /**
@@ -233,7 +233,7 @@ export default function ChapterReader({ bookId, settings, onReady, onProgress, o
             // 宽度取 iframe 元素本身：内容文档的布局视口在多栏模式下会被撑到内容总宽
             bindContentTap(
               frame.contentDocument,
-              (x, w) => onTapRef.current?.(x, w),
+              (x, w, isLink) => onTapRef.current?.(x, w, isLink),
               () => frame.clientWidth || 0,
             )
             // 分页模式下的滚轮翻页（正文在 iframe 里，外层的滚轮根本进不来，

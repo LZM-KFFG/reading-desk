@@ -84,6 +84,7 @@ const fmtSize = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` 
  * 再把拼好的 File 交给 foliate（它接受 File/Blob，解析逻辑完全不变）。
  */
 async function downloadBook(url: string, onStage?: (s: string) => void): Promise<File> {
+  const t0 = performance.now()
   const res = await fetch(url)
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const name = decodeURIComponent((res.url || url).split('/').pop()?.split('?')[0] || 'book')
@@ -100,10 +101,22 @@ async function downloadBook(url: string, onStage?: (s: string) => void): Promise
     // 每 128KB 刷一次，别让 setState 把主线程刷爆
     if (loaded - reported >= 131072) {
       reported = loaded
-      onStage?.(total ? `下载书籍 ${fmtSize(loaded)} / ${fmtSize(total)}` : `下载书籍 ${fmtSize(loaded)}`)
+      onStage?.(total ? `加载书籍 ${fmtSize(loaded)} / ${fmtSize(total)}` : `加载书籍 ${fmtSize(loaded)}`)
     }
   }
-  onStage?.(`下载完成 ${fmtSize(loaded)}，正在解析…`)
+  // 区分「真下载」和「浏览器缓存命中」：transferSize=0 且 encodedBodySize>0 就是缓存。
+  // 以前一律显示「下载完成」，命中缓存时用户也以为每次都重新下了一遍。
+  let cached = false
+  try {
+    const urlAbs = res.url || new URL(url, location.href).href
+    const entries = performance.getEntriesByName(urlAbs) as PerformanceResourceTiming[]
+    const e = entries[entries.length - 1]
+    cached = !!e && e.transferSize === 0 && e.encodedBodySize > 0
+  } catch { /* ignore */ }
+  const ms = Math.round(performance.now() - t0)
+  onStage?.(cached
+    ? `读取本地缓存 ${fmtSize(loaded)}（${ms}ms），正在解析…`
+    : `下载完成 ${fmtSize(loaded)}（${ms}ms），正在解析…`)
   return new File(chunks as BlobPart[], name, { type: res.headers.get('content-type') || '' })
 }
 
@@ -127,7 +140,7 @@ export class FoliateEngine implements Engine {
   private relocCbs: ((r: RelocateInfo) => void)[] = []
   private selCbs: ((s: SelectionInfo | null) => void)[] = []
   private annCbs: ((a: Annotation, rect: DOMRect) => void)[] = []
-  private tapCbs: ((x: number, width: number) => void)[] = []
+  private tapCbs: ((x: number, width: number, isLink: boolean) => void)[] = []
   private keyHandler = (e: KeyboardEvent) => {
     if (e.key === 'ArrowLeft') { e.preventDefault(); this.prev() }
     else if (e.key === 'ArrowRight') { e.preventDefault(); this.next() }
@@ -172,7 +185,7 @@ export class FoliateEngine implements Engine {
     for (const cb of this.selCbs) cb(null)
   }
   onAnnotationClick(cb: (a: Annotation, rect: DOMRect) => void) { this.annCbs.push(cb) }
-  onTap(cb: (x: number, width: number) => void) { this.tapCbs.push(cb) }
+  onTap(cb: (x: number, width: number, isLink: boolean) => void) { this.tapCbs.push(cb) }
   onError(_cb: (msg: string) => void) { /* foliate 错误经 Reader 的 open try/catch 捕获 */ }
 
   async open({ container, url, startPosition, annotations, onStage }: EngineOpenOpts) {
@@ -249,7 +262,7 @@ export class FoliateEngine implements Engine {
       // （实测 1.1 万 px），拿 doc.defaultView.innerWidth 当宽度，边缘判断永远不成立。
       bindContentTap(
         doc,
-        (x, w) => { for (const cb of this.tapCbs) cb(x, w) },
+        (x, w, isLink) => { for (const cb of this.tapCbs) cb(x, w, isLink) },
         () => this.container?.clientWidth ?? 0,
       )
       // iframe 内事件不会冒泡到外层：点击空白使选区塌陷、或滚动正文时，主动通知外层关掉划词弹层
@@ -265,7 +278,7 @@ export class FoliateEngine implements Engine {
       }))
     })
 
-    onStage?.('下载书籍…')
+    onStage?.('正在加载书籍…')
     // 手机浏览器会复用长连接：服务端刚好在此时回收了那条 socket，首个请求就会
     // 直接 Failed to fetch。这种失败重试一次就好，不必让用户看到错误页。
     const isNetErr = (e: unknown) => /Failed to fetch|NetworkError|Load failed|connection was lost|ERR_/i.test(String((e as any)?.message ?? e))

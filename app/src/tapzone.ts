@@ -23,12 +23,15 @@
  */
 export function bindContentTap(
   doc: Document,
-  onTap: (x: number, width: number) => void,
+  /** isLink：点中的是不是 <a href>。交给外层决定「边缘翻页」还是「让链接自己跳」 */
+  onTap: (x: number, width: number, isLink: boolean) => void,
   widthOf?: () => number,
 ): () => void {
   let x0 = 0
   let y0 = 0
   let t0 = 0
+  /** 最近一次由 pointer/touch 处理手势的时间：用来吃掉紧随其后的合成 click */
+  let lastGesture = 0
   const width = () => widthOf?.() ?? doc.defaultView?.innerWidth ?? doc.documentElement?.clientWidth ?? 0
 
   /**
@@ -44,31 +47,56 @@ export function bindContentTap(
   }
 
   const begin = (x: number, y: number) => { x0 = x; y0 = y; t0 = Date.now() }
+
+  /**
+   * 判断一次「轻点」要不要交给外层。
+   * 注意**不再直接排除 <a>**：很多书的封面就是 <a href><img></a>，
+   * 提前 return 会让「点封面边缘翻页」永远失效 —— 用户看到的就是「封面卡死」。
+   * 链接信息原样传出去，由外层按位置决定：边缘翻页，中间让链接跳。
+   */
+  const emit = (x: number, y: number, target: EventTarget | null) => {
+    const el = target as HTMLElement | null
+    if (el?.closest?.('button, .ne-preview')) return
+    const sel = doc.getSelection?.()
+    if (sel && !sel.isCollapsed && String(sel).trim()) return   // 刚划完词
+    lastGesture = Date.now()
+    onTap(toViewportX(x), width(), !!el?.closest?.('a[href], area[href]'))
+  }
+
   const end = (x: number, y: number, target: EventTarget | null) => {
     if (!t0) return
     const dt = Date.now() - t0
     t0 = 0
-    const el = target as HTMLElement | null
-    if (el?.closest?.('a[href], button, .ne-preview')) return
     if (dt > 600) return
     if (Math.abs(x - x0) > 14 || Math.abs(y - y0) > 14) return
-    const sel = doc.getSelection?.()
-    if (sel && !sel.isCollapsed && String(sel).trim()) return   // 刚划完词
-    onTap(toViewportX(x), width())
+    emit(x, y, target)
   }
 
   // 事件源二选一，避免一次触摸派发两遍（touch → 合成 pointer）
   const hasPointer = typeof (window as any).PointerEvent === 'function'
   const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0
 
+  const onClick = (e: MouseEvent) => {
+    // pointerup / touchend 已经处理过这次手势，click 只是尾巴
+    if (Date.now() - lastGesture < 700) return
+    const el = e.target as HTMLElement | null
+    if (el?.closest?.('button, .ne-preview')) return
+    lastGesture = Date.now()
+    onTap(toViewportX(e.clientX), width(), !!el?.closest?.('a[href], area[href]'))
+  }
+
   if (hasPointer) {
     const onDown = (e: PointerEvent) => begin(e.clientX, e.clientY)
     const onUp = (e: PointerEvent) => end(e.clientX, e.clientY, e.target)
     doc.addEventListener('pointerdown', onDown as EventListener, { passive: true, capture: true })
     doc.addEventListener('pointerup', onUp as EventListener, { passive: true, capture: true })
+    // click 兜底：部分内核里 pointerup 会被 pointercancel 吞掉（尤其 iOS iframe 内），
+    // 只靠 pointer 就会出现「点了没反应」。重复的那次用 lastGesture 吃掉。
+    doc.addEventListener('click', onClick as EventListener, true)
     return () => {
       doc.removeEventListener('pointerdown', onDown as EventListener, true)
       doc.removeEventListener('pointerup', onUp as EventListener, true)
+      doc.removeEventListener('click', onClick as EventListener, true)
     }
   }
   if (hasTouch) {
@@ -82,20 +110,15 @@ export function bindContentTap(
     }
     doc.addEventListener('touchstart', onStart as EventListener, { passive: true, capture: true })
     doc.addEventListener('touchend', onEnd as EventListener, { passive: true, capture: true })
+    doc.addEventListener('click', onClick as EventListener, true)
     return () => {
       doc.removeEventListener('touchstart', onStart as EventListener, true)
       doc.removeEventListener('touchend', onEnd as EventListener, true)
+      doc.removeEventListener('click', onClick as EventListener, true)
     }
   }
-  const onClick = (e: MouseEvent) => {
-    const el = e.target as HTMLElement | null
-    if (el?.closest?.('a[href], button, .ne-preview')) return
-    const sel = doc.getSelection?.()
-    if (sel && !sel.isCollapsed && String(sel).trim()) return
-    onTap(toViewportX(e.clientX), width())
-  }
-  doc.addEventListener('click', onClick, true)
-  return () => doc.removeEventListener('click', onClick, true)
+  doc.addEventListener('click', onClick as EventListener, true)
+  return () => doc.removeEventListener('click', onClick as EventListener, true)
 }
 
 export interface TapZoneOptions {

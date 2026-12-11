@@ -900,9 +900,10 @@ app.get('/files/:id', async (req, reply) => {
   reply.header('accept-ranges', 'bytes')
     .header('etag', etag)
     .header('last-modified', lastModified)
-    // 书文件按 id 固定不变，允许短缓存：手机端每次翻页都发条件请求会把
-    // 弱网下的失败概率放大（复用连接被回收 → Failed to fetch → 一直转圈）
-    .header('cache-control', 'private, max-age=300')
+    // 书文件按 id 固定不变，给 1 小时缓存：以前是 5 分钟，等于每隔一会儿重开就要
+    // 重新拉一遍整本（书有 3~10MB）。换了同名文件也不会一直读旧的：ETag 是 size+mtime，
+    // 过期后一定带 If-None-Match 校验；真要立刻生效，客户端清缓存即可。
+    .header('cache-control', 'private, max-age=3600')
     .type(type)
 
   const full = () => {

@@ -44,7 +44,7 @@ export class PdfEngine implements Engine {
   private relocCbs: ((r: RelocateInfo) => void)[] = []
   private selCbs: ((s: SelectionInfo) => void)[] = []
   private annCbs: ((a: Annotation, rect: DOMRect) => void)[] = []
-  private tapCbs: ((x: number, width: number) => void)[] = []
+  private tapCbs: ((x: number, width: number, isLink: boolean) => void)[] = []
   private onContainerClick = (e: MouseEvent) => {
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed && sel.rangeCount) return   // 刚划完词
@@ -54,7 +54,8 @@ export class PdfEngine implements Engine {
     const rect = this.container?.getBoundingClientRect()
     const w = this.container?.clientWidth ?? 0
     const x = e.clientX - (rect?.left ?? 0)
-    for (const cb of this.tapCbs) cb(x, w)
+    const isLink = !!t?.closest?.('a[href]')
+    for (const cb of this.tapCbs) cb(x, w, isLink)
   }
   private errCbs: ((msg: string) => void)[] = []
   private rendering = false
@@ -70,7 +71,7 @@ export class PdfEngine implements Engine {
   onRelocate(cb: (r: RelocateInfo) => void) { this.relocCbs.push(cb) }
   onSelect(cb: (s: SelectionInfo) => void) { this.selCbs.push(cb) }
   onAnnotationClick(cb: (a: Annotation, rect: DOMRect) => void) { this.annCbs.push(cb) }
-  onTap(cb: (x: number, width: number) => void) { this.tapCbs.push(cb) }
+  onTap(cb: (x: number, width: number, isLink: boolean) => void) { this.tapCbs.push(cb) }
   onError(cb: (msg: string) => void) { this.errCbs.push(cb) }
 
   async open({ container, url, startPosition, annotations, onStage }: EngineOpenOpts) {

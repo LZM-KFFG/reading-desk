@@ -132,7 +132,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
   }
   // 轻点正文：引擎（foliate/pdf）和分章/文字模式都要用，统一放这里。
   // 带坐标——触屏上左右边缘要翻页，不再靠一层挡在正文前面的热区。
-  const handleTapRef = useRef<(x?: number, w?: number) => void>(() => {})
+  const handleTapRef = useRef<(x?: number, w?: number, isLink?: boolean) => void>(() => {})
 
   /**
    * 平板 / 宽窗口的跨页双栏：正文区够宽才排两栏（每栏 ≈ 30–40 字），
@@ -271,7 +271,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
         engine.onError(msg => setError(msg))
         // 手机：轻点正文空白 = 呼出 / 收起工具栏；有面板开着时先关面板
         // （手机上没有桌面那种「点外面关掉」的出口，正文是最顺手的关闭手势）
-        engine.onTap?.((x, w) => handleTapRef.current(x, w))
+        engine.onTap?.((x, w, isLink) => handleTapRef.current(x, w, isLink))
         await engine.open({
           container: containerRef.current!,
           url: api.fileUrl(b),
@@ -610,7 +610,7 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
   // 轻点正文的坐标判定：触屏分页模式下左右边缘 = 翻页。
   // 用坐标而不是覆盖层，是为了让这两条边不再挡住正文的选词、链接和滑动手势——
   // 覆盖层只要存在，就一定会把边缘的文字「吃掉」，宽一点更严重。
-  const handleTap = useCallback((x?: number, w?: number) => {
+  const handleTap = useCallback((x?: number, w?: number, isLink?: boolean) => {
     // 有面板开着：先全收（原逻辑，不翻页）
     if (uiRef.current.busy) { toggleChrome(); return }
     if (
@@ -618,12 +618,14 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
       && !inkOnRef.current
       && settingsRef.current.flow === 'paginated'
     ) {
-      // 不按设备分流：判定区不遮挡任何东西，多点位置判断反而更稳
-      // （墨迹屏上 pointer: coarse / UA 都不可靠，靠它们决定「要不要翻页」会翻车）
-      const edge = dev.eink ? 84 : dev.touch ? Math.max(48, Math.round(w * 0.12)) : 56
+      // 边缘判定放在「链接检查」之前：很多书的封面就是 <a href><img></a>，
+      // 先判链接会让「点封面边缘」永远没反应。手机手指粗，给到 18% / 至少 64px。
+      const edge = dev.eink ? 84 : dev.touch ? Math.max(64, Math.round(w * 0.18)) : 56
       if (x <= edge) { zoneTurnRef.current.prev(); return }
       if (x >= w - edge) { zoneTurnRef.current.next(); return }
     }
+    // 点中间落在链接上：让浏览器自己跳，别抢去切工具栏
+    if (isLink) return
     toggleChrome()
   }, [dev.touch, dev.eink, toggleChrome])
   handleTapRef.current = handleTap
