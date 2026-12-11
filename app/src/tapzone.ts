@@ -32,7 +32,22 @@ export function bindContentTap(
   let t0 = 0
   /** 最近一次由 pointer/touch 处理手势的时间：用来吃掉紧随其后的合成 click */
   let lastGesture = 0
-  const width = () => widthOf?.() ?? doc.defaultView?.innerWidth ?? doc.documentElement?.clientWidth ?? 0
+  /** 最近一次按下的位置/时间：用来判断「这个 click 是不是滑动之后补发的」 */
+  let downX = 0
+  let downY = 0
+  let downT = 0
+  /**
+   * 宽度多级兜底。传入的容器宽度在移动版 Edge 上偶发为 0，
+   * 一旦为 0，边缘判定（x >= width - edge）永远不成立，
+   * 点侧边就会落到「切换工具栏」——用户看到的就是「点边不翻页、反而弹菜单」。
+   */
+  const width = () => {
+    const w = widthOf?.()
+    if (w && w > 0) return w
+    const fe = (doc.defaultView?.frameElement ?? null) as HTMLElement | null
+    if (fe?.clientWidth) return fe.clientWidth
+    return doc.defaultView?.innerWidth ?? doc.documentElement?.clientWidth ?? window.innerWidth ?? 0
+  }
 
   /**
    * iframe 内的 clientX 不等于屏幕坐标。
@@ -46,7 +61,7 @@ export function bindContentTap(
     try { return x + fe.getBoundingClientRect().left } catch { return x }
   }
 
-  const begin = (x: number, y: number) => { x0 = x; y0 = y; t0 = Date.now() }
+  const begin = (x: number, y: number) => { x0 = x; y0 = y; t0 = Date.now(); downX = x; downY = y; downT = Date.now() }
 
   /**
    * 判断一次「轻点」要不要交给外层。
@@ -72,53 +87,58 @@ export function bindContentTap(
     emit(x, y, target)
   }
 
-  // 事件源二选一，避免一次触摸派发两遍（touch → 合成 pointer）
   const hasPointer = typeof (window as any).PointerEvent === 'function'
   const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0
 
   const onClick = (e: MouseEvent) => {
     // pointerup / touchend 已经处理过这次手势，click 只是尾巴
     if (Date.now() - lastGesture < 700) return
+    // 手指明显划动过（滑动翻页）：有的内核仍会补一个 click，吞掉，
+    // 否则「左右滑动翻页」会顺带把工具栏调出来
+    if (downT && Date.now() - downT < 1000
+      && (Math.abs(e.clientX - downX) > 14 || Math.abs(e.clientY - downY) > 14)) return
     const el = e.target as HTMLElement | null
     if (el?.closest?.('button, .ne-preview')) return
     lastGesture = Date.now()
     onTap(toViewportX(e.clientX), width(), !!el?.closest?.('a[href], area[href]'))
   }
 
-  if (hasPointer) {
-    const onDown = (e: PointerEvent) => begin(e.clientX, e.clientY)
-    const onUp = (e: PointerEvent) => end(e.clientX, e.clientY, e.target)
-    doc.addEventListener('pointerdown', onDown as EventListener, { passive: true, capture: true })
-    doc.addEventListener('pointerup', onUp as EventListener, { passive: true, capture: true })
-    // click 兜底：部分内核里 pointerup 会被 pointercancel 吞掉（尤其 iOS iframe 内），
-    // 只靠 pointer 就会出现「点了没反应」。重复的那次用 lastGesture 吃掉。
-    doc.addEventListener('click', onClick as EventListener, true)
-    return () => {
-      doc.removeEventListener('pointerdown', onDown as EventListener, true)
-      doc.removeEventListener('pointerup', onUp as EventListener, true)
-      doc.removeEventListener('click', onClick as EventListener, true)
-    }
+  // 事件源按「触屏优先」二选一：
+  //   · 有 touch 就用 touch —— 触屏设备上 touch 事件一定会派发；
+  //   · 只有鼠标才用 pointer；
+  //   · click 永远兜底。
+  //
+  // 为什么不是「pointer 优先」也不是「两套都绑」：移动版 Edge 实测会派发 pointerdown
+  // 却不派发 pointerup，两套都绑时 touch 的按下会被去重逻辑跳过，结果 tracking 永远是 false，
+  // 横滑翻页整个失效；pointerup 又迟迟不来，只能靠 click 兜底 —— 于是滑动被当成轻点。
+  const onTouchStart = (e: TouchEvent) => {
+    const t = e.touches[0]
+    if (t) begin(t.clientX, t.clientY)
   }
+  const onTouchEnd = (e: TouchEvent) => {
+    const t = e.changedTouches[0]
+    if (t) end(t.clientX, t.clientY, e.target)
+  }
+  const onPointerDown = (e: PointerEvent) => begin(e.clientX, e.clientY)
+  const onPointerUp = (e: PointerEvent) => end(e.clientX, e.clientY, e.target)
+
   if (hasTouch) {
-    const onStart = (e: TouchEvent) => {
-      const t = e.touches[0]
-      if (t) begin(t.clientX, t.clientY)
-    }
-    const onEnd = (e: TouchEvent) => {
-      const t = e.changedTouches[0]
-      if (t) end(t.clientX, t.clientY, e.target)
-    }
-    doc.addEventListener('touchstart', onStart as EventListener, { passive: true, capture: true })
-    doc.addEventListener('touchend', onEnd as EventListener, { passive: true, capture: true })
-    doc.addEventListener('click', onClick as EventListener, true)
-    return () => {
-      doc.removeEventListener('touchstart', onStart as EventListener, true)
-      doc.removeEventListener('touchend', onEnd as EventListener, true)
-      doc.removeEventListener('click', onClick as EventListener, true)
-    }
+    doc.addEventListener('touchstart', onTouchStart as EventListener, { passive: true, capture: true })
+    doc.addEventListener('touchend', onTouchEnd as EventListener, { passive: true, capture: true })
+  } else if (hasPointer) {
+    doc.addEventListener('pointerdown', onPointerDown as EventListener, { passive: true, capture: true })
+    doc.addEventListener('pointerup', onPointerUp as EventListener, { passive: true, capture: true })
   }
+  // click 兜底：鼠标端只有它；触摸端在极端情况下（touch 也丢了）还剩它
   doc.addEventListener('click', onClick as EventListener, true)
-  return () => doc.removeEventListener('click', onClick as EventListener, true)
+
+  return () => {
+    doc.removeEventListener('touchstart', onTouchStart as EventListener, true)
+    doc.removeEventListener('touchend', onTouchEnd as EventListener, true)
+    doc.removeEventListener('pointerdown', onPointerDown as EventListener, true)
+    doc.removeEventListener('pointerup', onPointerUp as EventListener, true)
+    doc.removeEventListener('click', onClick as EventListener, true)
+  }
 }
 
 export interface TapZoneOptions {

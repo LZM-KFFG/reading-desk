@@ -271,6 +271,24 @@ export class FoliateEngine implements Engine {
         if (!s || s.isCollapsed || !s.rangeCount) this.emitSelCleared()
       }, 0))
       doc.addEventListener('scroll', () => this.emitSelCleared(), { passive: true, capture: true })
+      // 连续滚动模式的「滚到章末自然接下一章」原来只挂在 wheel 上，
+      // 手机根本没有 wheel 事件 —— 滚到章节末尾再怎么拉都不会换章。
+      // 这里补一条触摸版本：滚到底（或整章一屏）后继续往上划就换下一章。
+      let touchY = 0
+      let touchAt = 0
+      doc.addEventListener('touchstart', (e: TouchEvent) => {
+        touchY = e.touches[0]?.clientY ?? 0
+        touchAt = Date.now()
+      }, { passive: true })
+      doc.addEventListener('touchend', (e: TouchEvent) => {
+        if (Date.now() - touchAt > 900) return
+        const y = e.changedTouches[0]?.clientY ?? 0
+        const dy = touchY - y          // >0 = 手指往上划（继续往下读）
+        if (Math.abs(dy) < 56) return  // 太小的划动当误触
+        const el: any = doc.scrollingElement || doc.documentElement
+        const pos = el ? el.scrollTop : 0
+        this.advanceIfAtEdge(dy, pos)
+      }, { passive: true })
       // 触摸横滑翻页：iframe 内的指针事件不会冒泡到外层，必须在内容文档上接管
       this.swipeOffs.push(attachSwipe(doc, {
         onNext: () => this.turn(1),
@@ -566,6 +584,9 @@ p {
   ${s.indent ? 'text-indent: 2em !important;' : ''}
   text-align: justify;
 }
+${s.flow === 'paginated' ? `/* 分页模式：横滑是我们的翻页手势，浏览器不能把它当成滚动，
+   否则会在滑动中途发 touchcancel，pointerup / touchend 全收不到，滑动翻页失效 */
+html, body, body * { touch-action: none !important; }` : ''}
 /* 图片必须同时限宽和重置高度。
    很多 EPUB 给 <img> 写死了 height="2200"，只限 max-width 时高度还是 2200px，
    在 748px 高的页面上会被算成 3 页；folioate 节内翻页用的是 rAF 动画 + 锁，
@@ -581,6 +602,8 @@ img, svg, video {
     if (this.container) {
       this.container.style.background = bg
       this.container.style.filter = filterOf(s)
+      // iframe 外层同样不能让浏览器接管横滑
+      this.container.style.touchAction = s.flow === 'paginated' ? 'none' : 'auto'
     }
     // 字号/栏宽变化后会重新分页，pages 要等一帧才收敛；先主动重算一次，
     // 免得用户看到的第一屏还是旧分页、第一下翻页又被重排吞掉

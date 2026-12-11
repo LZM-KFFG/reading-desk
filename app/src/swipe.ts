@@ -54,9 +54,10 @@ export function attachSwipe(target: EventTarget, opts: SwipeOptions): () => void
     if (!tracking) return
     tracking = false
     if (opts.disabled?.()) return
-    if (Date.now() - t0 > maxMs) return
+    const dt = Date.now() - t0
     const dx = x - x0
     const dy = y - y0
+    if (dt > maxMs) return
     if (Math.abs(dx) < minX) return
     if (Math.abs(dx) < Math.abs(dy) * ratio) return
     if (dx < 0) opts.onNext()
@@ -65,32 +66,20 @@ export function attachSwipe(target: EventTarget, opts: SwipeOptions): () => void
 
   const abort = () => { tracking = false }
 
-  // Pointer 优先；整台设备没有 PointerEvent 时（掌阅等定制内核 / 老 WebView）
-  // 退回 Touch，否则墨水屏上横滑完全没反应，分页模式就只剩点热区一条路。
-  // 两套都绑会双发（一次滑动翻两页），所以严格二选一。
-  // typeof 而不是 `in`：有的内核把 PointerEvent 留成 undefined，属性却还在
-  const usePointer = typeof window !== 'undefined' && typeof (window as any).PointerEvent === 'function'
+  const hasPointer = typeof (window as any).PointerEvent === 'function'
+  const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0
 
-  if (usePointer) {
-    const onDown = (e: PointerEvent) => {
-      if (e.pointerType === 'mouse') return // 鼠标走滚轮 / 点击区，滑动只服务触屏
-      if (e.isPrimary === false) return
-      begin(e.clientX, e.clientY)
-    }
-    const onUp = (e: PointerEvent) => {
-      if (e.isPrimary === false) return
-      finish(e.clientX, e.clientY)
-    }
-    target.addEventListener('pointerdown', onDown as EventListener, { passive: true })
-    target.addEventListener('pointerup', onUp as EventListener, { passive: true })
-    target.addEventListener('pointercancel', abort as EventListener)
-    return () => {
-      target.removeEventListener('pointerdown', onDown as EventListener)
-      target.removeEventListener('pointerup', onUp as EventListener)
-      target.removeEventListener('pointercancel', abort as EventListener)
-    }
+  // 触屏优先用 touch（一定会派发），鼠标才用 pointer。
+  // 移动版 Edge 会派发 pointerdown 却不派发 pointerup，走 pointer 会让横滑翻页失效。
+  const onDown = (e: PointerEvent) => {
+    if (e.pointerType === 'mouse') return // 鼠标走滚轮 / 点击区
+    if (e.isPrimary === false) return
+    begin(e.clientX, e.clientY)
   }
-
+  const onUp = (e: PointerEvent) => {
+    if (e.isPrimary === false) return
+    finish(e.clientX, e.clientY)
+  }
   const onStart = (e: TouchEvent) => {
     const t = e.touches[0]
     if (t) begin(t.clientX, t.clientY)
@@ -100,14 +89,23 @@ export function attachSwipe(target: EventTarget, opts: SwipeOptions): () => void
     if (t) finish(t.clientX, t.clientY)
     else abort()
   }
-  // 不 preventDefault：纵向滚动和双指缩放要留给浏览器
-  target.addEventListener('touchstart', onStart as EventListener, { passive: true })
-  target.addEventListener('touchend', onEnd as EventListener, { passive: true })
-  target.addEventListener('touchcancel', abort as EventListener)
+
+  if (hasTouch) {
+    target.addEventListener('touchstart', onStart as EventListener, { passive: true })
+    target.addEventListener('touchend', onEnd as EventListener, { passive: true })
+    target.addEventListener('touchcancel', abort as EventListener)
+  } else if (hasPointer) {
+    target.addEventListener('pointerdown', onDown as EventListener, { passive: true })
+    target.addEventListener('pointerup', onUp as EventListener, { passive: true })
+    target.addEventListener('pointercancel', abort as EventListener)
+  }
 
   return () => {
     target.removeEventListener('touchstart', onStart as EventListener)
     target.removeEventListener('touchend', onEnd as EventListener)
     target.removeEventListener('touchcancel', abort as EventListener)
+    target.removeEventListener('pointerdown', onDown as EventListener)
+    target.removeEventListener('pointerup', onUp as EventListener)
+    target.removeEventListener('pointercancel', abort as EventListener)
   }
 }

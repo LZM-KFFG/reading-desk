@@ -614,15 +614,23 @@ export default function Reader({ bookId, onBack }: { bookId: string; onBack: () 
     // 有面板开着：先全收（原逻辑，不翻页）
     if (uiRef.current.busy) { toggleChrome(); return }
     if (
-      typeof x === 'number' && typeof w === 'number' && w > 0
+      typeof x === 'number'
       && !inkOnRef.current
       && settingsRef.current.flow === 'paginated'
     ) {
-      // 边缘判定放在「链接检查」之前：很多书的封面就是 <a href><img></a>，
-      // 先判链接会让「点封面边缘」永远没反应。手机手指粗，给到 18% / 至少 64px。
-      const edge = dev.eink ? 84 : dev.touch ? Math.max(64, Math.round(w * 0.18)) : 56
-      if (x <= edge) { zoneTurnRef.current.prev(); return }
-      if (x >= w - edge) { zoneTurnRef.current.next(); return }
+      // 宽度基准优先用窗口宽：传入的容器宽在移动版 Edge 上可能是 0，
+      // 那样边缘判定永远不成立，点侧边会变成「调出菜单」。
+      const W = (typeof w === 'number' && w > 0 ? w : 0) || window.innerWidth || 0
+      // x 是换算后的屏幕坐标；明显越界说明换算不可信，不拿它翻页（宁可不动，别乱翻）
+      const sane = W > 0 && x >= -2 && x <= W + 2
+      if (sane) {
+        const xx = Math.max(0, Math.min(W, x))
+        // 边缘判定放在「链接检查」之前：很多书的封面就是 <a href><img></a>，
+        // 先判链接会让「点封面边缘」永远没反应。手机手指粗，给到 18% / 至少 64px。
+        const edge = dev.eink ? 84 : dev.touch ? Math.max(64, Math.round(W * 0.18)) : 56
+        if (xx <= edge) { zoneTurnRef.current.prev(); return }
+        if (xx >= W - edge) { zoneTurnRef.current.next(); return }
+      }
     }
     // 点中间落在链接上：让浏览器自己跳，别抢去切工具栏
     if (isLink) return
